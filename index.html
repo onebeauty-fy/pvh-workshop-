@@ -1,0 +1,1271 @@
+
+
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>P.V.H 名匠工坊｜門市管理系統</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js for 營運報表 -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            base: '#0f1115',
+            surface: '#14171d',
+            card: '#1a1d24',
+            cardHover: '#1f232c',
+            metal: '#2c313c',
+            accent: '#f97316',
+            accentDark: '#ea580c',
+            textMain: '#f3f4f6',
+            textMuted: '#9ca3af',
+          },
+          fontFamily: {
+            sans: ['"Noto Sans TC"', 'Inter', 'system-ui', '-apple-system', 'sans-serif'],
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap');
+    html, body {
+      background-color: #0f1115;
+      color: #f3f4f6;
+      font-family: 'Noto Sans TC', 'Inter', system-ui, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f1115; }
+    ::-webkit-scrollbar-thumb { background: #2c313c; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #3f4656; }
+    .nav-active {
+      background: linear-gradient(90deg, rgba(249,115,22,0.18) 0%, rgba(249,115,22,0.04) 100%);
+      color: #f97316;
+      border-left: 3px solid #f97316;
+    }
+    .nav-active svg { color: #f97316; }
+    .modal-backdrop {
+      background-color: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(4px);
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in { animation: fadeIn 0.2s ease-out forwards; }
+    input[type="date"]::-webkit-calendar-picker-indicator,
+    input[type="time"]::-webkit-calendar-picker-indicator,
+    input[type="month"]::-webkit-calendar-picker-indicator {
+      filter: invert(0.8);
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-base text-textMain antialiased">
+
+  <!-- 登入驗證遮罩（未登入時鎖定後台） -->
+  <div id="auth-gate" class="fixed inset-0 z-[70] bg-base flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-card border border-metal rounded-3xl p-6 sm:p-8 shadow-2xl animate-fade-in">
+      <div class="flex items-center gap-3.5 mb-6">
+        <div class="w-12 h-12 rounded-2xl bg-accent text-white flex items-center justify-center font-bold text-base tracking-wider shadow-lg shadow-orange-500/25">
+          PVH
+        </div>
+        <div>
+          <h1 class="text-xl font-bold text-white">P.V.H 名匠工坊</h1>
+          <p class="text-xs text-textMuted mt-0.5">管理者雲端登入・多機即時同步</p>
+        </div>
+      </div>
+
+      <form id="login-form" class="space-y-4">
+        <div>
+          <label class="block text-xs font-medium text-textMuted mb-1.5">共用管理員帳號 (Email)</label>
+          <input id="login-email" type="email" required autocomplete="username" placeholder="例如：admin@pvh.com"
+            class="w-full px-4 py-3 rounded-2xl bg-base border border-metal text-white text-sm focus:outline-none focus:border-accent" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-textMuted mb-1.5">登入密碼</label>
+          <input id="login-password" type="password" required autocomplete="current-password" placeholder="輸入管理員密碼"
+            class="w-full px-4 py-3 rounded-2xl bg-base border border-metal text-white text-sm focus:outline-none focus:border-accent" />
+        </div>
+        <div id="login-error" class="hidden text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3.5 py-2.5"></div>
+        <button id="login-submit" type="submit"
+          class="w-full py-3.5 rounded-2xl bg-accent hover:bg-accentDark text-white font-semibold text-sm shadow-lg shadow-orange-900/30 transition-all flex items-center justify-center gap-2">
+          <i data-lucide="lock-open" class="w-4 h-4"></i>
+          <span>登入並同步雲端資料</span>
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 主應用程式容器（登入後顯示） -->
+  <div id="app-shell" class="min-h-screen flex hidden">
+    <!-- 手機版側邊欄遮罩 -->
+    <div id="mobile-overlay" class="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px] hidden lg:hidden" onclick="toggleSidebar(false)"></div>
+
+    <!-- 側邊欄 (電腦版固定左側 / 手機版漢堡抽屜) -->
+    <aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-[276px] bg-surface border-r border-metal flex flex-col justify-between transition-transform duration-300 -translate-x-full lg:translate-x-0 shrink-0">
+      <div class="flex flex-col flex-1 min-h-0">
+        <!-- 品牌標題區 -->
+        <div class="h-16 px-5 border-b border-metal flex items-center justify-between shrink-0">
+          <div class="flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-accent text-white flex items-center justify-center font-bold text-sm tracking-wider shadow-lg shadow-orange-500/20">
+              PVH
+            </div>
+            <div>
+              <div class="font-bold text-[15px] leading-tight text-white tracking-wide">P.V.H 名匠工坊</div>
+              <div class="text-[11px] text-textMuted mt-0.5">機車維修・改裝後台</div>
+            </div>
+          </div>
+          <button class="lg:hidden p-2 rounded-lg hover:bg-cardHover text-textMuted" onclick="toggleSidebar(false)" aria-label="關閉選單">
+            <i data-lucide="x" class="w-5 h-5"></i>
+          </button>
+        </div>
+
+        <!-- 導覽選單 (7 大核心模組) -->
+        <nav class="p-3 space-y-1 overflow-y-auto flex-1" id="sidebar-nav">
+          <button data-page="schedule" onclick="navigateTo('schedule')" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-[14px] font-medium text-textMuted hover:bg-cardHover hover:text-white transition-all border-l-[3px] border-transparent">
+            <i data-lucide="calendar-days" class="w-5 h-5"></i>
+            <span>每日行程安排及預約</span>
+          </button>
+          <button data-page="checkout" onclick="navigateTo('checkout')" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-[14px] font-medium text-textMuted hover:bg-cardHover hover:text-white transition-all border-l-[3px] border-transparent">
+            <i data-lucide="credit-card" class="w-5 h-5"></i>
+            <span>結帳管理</span>
+          </button>
+          <button data-page="customers" onclick="navigateTo('customers')" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-[14px] font-medium text-textMuted hover:bg-cardHover hover:text-white transition-all border-l-[3px] border-transparent">
+            <i data-lucide="users" class="w-5 h-5"></i>
+            <span>客戶資料管理</span>
+          </button>
+          <button data-page="journal" onclick="navigateTo('journal')" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-[14px] font-medium text-textMuted hover:bg-cardHover hover:text-white transition-all border-l-[3px] border-transparent">
+            <i data-lucide="book-open" class="w-5 h-5"></i>
+            <span>日記帳</span>
+          </button>
+          <button data-page="payroll" onclick="navigateTo('payroll')" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-[14px] font-medium text-textMuted hover:bg-cardHover hover:text-white transition-all border-l-[3px] border-transparent">
+            <i data-lucide="trending-up" class="w-5 h-5"></i>
+            <span>業績薪酬</span>
+          </button>
+          <button data-page="reports" onclick="navigateTo('reports')" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-[14px] font-medium text-textMuted hover:bg-cardHover hover:text-white transition-all border-l-[3px] border-transparent">
+            <i data-lucide="bar-chart-3" class="w-5 h-5"></i>
+            <span>營運報表</span>
+          </button>
+          <button data-page="staff" onclick="navigateTo('staff')" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-[14px] font-medium text-textMuted hover:bg-cardHover hover:text-white transition-all border-l-[3px] border-transparent">
+            <i data-lucide="user-cog" class="w-5 h-5"></i>
+            <span>人員管理</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- 側邊欄底部：當前登入管理者一鍵切換＋登出 -->
+      <div class="p-3.5 border-t border-metal bg-surface shrink-0">
+        <div class="flex items-center justify-between mb-2 px-1">
+          <span class="text-[11px] text-textMuted">快速切換管理身分</span>
+          <button onclick="logoutFirebase()" class="text-[11px] text-rose-400 hover:text-rose-300 inline-flex items-center gap-1">
+            <i data-lucide="log-out" class="w-3 h-3"></i>登出
+          </button>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5 mb-2.5">
+          <button id="mgr-btn-1" onclick="setManager('staff_1')" class="px-2 py-1.5 rounded-lg text-xs font-medium border transition-all truncate">
+            林奧哲
+          </button>
+          <button id="mgr-btn-2" onclick="setManager('staff_2')" class="px-2 py-1.5 rounded-lg text-xs font-medium border transition-all truncate">
+            顏翊涵
+          </button>
+        </div>
+        <div class="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-card border border-metal">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5">
+              <span id="sync-dot" class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
+              <div id="sidebar-user-name" class="font-semibold text-sm text-white truncate">林奧哲</div>
+            </div>
+            <div id="sidebar-user-role" class="text-[11px] text-textMuted truncate pl-3.5">店長／主技師</div>
+          </div>
+          <button onclick="switchCurrentManager()" title="切換管理者" class="p-2 rounded-xl bg-base border border-metal hover:border-accent hover:text-accent text-textMuted transition-colors shrink-0">
+            <i data-lucide="arrow-left-right" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 右側主內容區 -->
+    <div class="flex-1 flex flex-col min-w-0 min-h-screen">
+      <!-- 頂部導覽列 -->
+      <header class="sticky top-0 z-30 h-16 bg-surface/95 backdrop-blur border-b border-metal px-4 lg:px-8 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <button onclick="toggleSidebar(true)" class="lg:hidden p-2.5 rounded-xl bg-card border border-metal text-textMain hover:border-accent transition-colors" aria-label="開啟選單">
+            <i data-lucide="menu" class="w-5 h-5"></i>
+          </button>
+          <div class="min-w-0">
+            <div class="lg:hidden font-bold text-[15px] text-white truncate">P.V.H 名匠工坊</div>
+            <div id="page-title" class="hidden lg:block font-bold text-lg text-white tracking-wide">每日行程安排及預約</div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <span id="sync-status-badge" class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-medium">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>雲端已同步
+          </span>
+          <button onclick="switchCurrentManager()" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-card border border-metal hover:border-accent transition-colors text-xs sm:text-sm font-medium text-textMain">
+            <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+            <span id="topbar-user-name" class="truncate max-w-[130px] sm:max-w-none">管理者 1：林奧哲</span>
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-accent"></i>
+          </button>
+        </div>
+      </header>
+
+      <!-- 動態頁面容器 -->
+      <main id="app-content" class="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto animate-fade-in"></main>
+    </div>
+  </div>
+
+  <!-- 通用 Modal 彈窗 -->
+  <div id="modal-container" class="fixed inset-0 z-50 hidden items-center justify-center p-4 modal-backdrop">
+    <div id="modal-box" class="bg-card border border-metal rounded-3xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden animate-fade-in">
+      <div class="px-6 py-4 border-b border-metal flex items-center justify-between bg-surface shrink-0">
+        <h3 id="modal-title" class="font-bold text-lg text-white">標題</h3>
+        <button onclick="closeModal()" class="p-2 rounded-xl hover:bg-cardHover text-textMuted hover:text-white transition-colors">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div id="modal-body" class="p-6 overflow-y-auto flex-1"></div>
+    </div>
+  </div>
+
+  <!-- Toast 提示訊息 -->
+  <div id="toast" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[80] px-5 py-3 rounded-2xl bg-accent text-white text-sm font-semibold shadow-xl shadow-orange-900/40 opacity-0 pointer-events-none transition-all duration-300 flex items-center gap-2">
+    <i data-lucide="check-circle-2" class="w-4 h-4"></i>
+    <span id="toast-msg">已儲存</span>
+  </div>
+
+  <!-- Firebase SDK (Modular v11) + 系統主邏輯 -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+    import {
+      getAuth,
+      onAuthStateChanged,
+      signInWithEmailAndPassword,
+      signOut
+    } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
+    import {
+      getDatabase,
+      ref,
+      set,
+      onValue
+    } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyC2CVeKfFTXdotQdSeMtaQcPkrtCe7CTmU",
+      authDomain: "pvh-workshop.firebaseapp.com",
+      databaseURL: "https://pvh-workshop-default-rtdb.asia-southeast1.firebasedatabase.app/",
+      projectId: "pvh-workshop",
+      storageBucket: "pvh-workshop.firebasestorage.app",
+      messagingSenderId: "643295208080",
+      appId: "1:643295208080:web:c977a22f30075b48822e15",
+      measurementId: "G-31D7RL8HYP"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getDatabase(app);
+    const DB_PATH = "pvh_workshop/state_v4";
+    const STORAGE_KEY = "pvh_workshop_dark_v4";
+
+    let unsubscribeDb = null;
+    let isRemoteUpdating = false;
+    let saveDebounceTimer = null;
+
+    function formatDate(d) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    function getTodayStr() { return formatDate(new Date()); }
+    function getCurrentMonthStr() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+    function addDays(dateStr, days) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dt = new Date(y, m - 1, d);
+      dt.setDate(dt.getDate() + days);
+      return formatDate(dt);
+    }
+    function shiftMonth(monthStr, delta) {
+      const [y, m] = monthStr.split('-').map(Number);
+      const dt = new Date(y, m - 1 + delta, 1);
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+    }
+    function formatMoney(num) {
+      return '$' + Math.round(Number(num) || 0).toLocaleString('zh-TW');
+    }
+    function generateId(prefix = 'ID') {
+      return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    }
+
+    function toArray(val) {
+      if (Array.isArray(val)) return val.filter(Boolean);
+      if (val && typeof val === 'object') return Object.values(val).filter(Boolean);
+      return [];
+    }
+
+    function getDefaultStaff() {
+      return [
+        { id: 'staff_1', name: '林奧哲', role: '店長／主技師', phone: '0912-345-678', baseSalary: 42000, laborCommissionRate: 20, partsCommissionRate: 8, hireDate: '2022-03-01', status: 'active', isManager: true },
+        { id: 'staff_2', name: '顏翊涵', role: '管理者／財務', phone: '0923-456-789', baseSalary: 38000, laborCommissionRate: 10, partsCommissionRate: 5, hireDate: '2022-03-01', status: 'active', isManager: true },
+        { id: 'staff_3', name: '陳柏豪', role: '技師', phone: '0958-112-339', baseSalary: 32000, laborCommissionRate: 15, partsCommissionRate: 5, hireDate: '2024-06-15', status: 'active', isManager: false }
+      ];
+    }
+
+    function getEmptyData() {
+      return {
+        currentManagerId: 'staff_1',
+        staff: getDefaultStaff(),
+        customers: [],
+        schedules: [],
+        checkouts: [],
+        journal: []
+      };
+    }
+
+    function normalizeData(raw) {
+      const empty = getEmptyData();
+      if (!raw || typeof raw !== 'object') return empty;
+      const staffList = toArray(raw.staff);
+      return {
+        currentManagerId: raw.currentManagerId || empty.currentManagerId,
+        staff: staffList.length ? staffList : empty.staff,
+        customers: toArray(raw.customers),
+        schedules: toArray(raw.schedules),
+        checkouts: toArray(raw.checkouts),
+        journal: toArray(raw.journal)
+      };
+    }
+
+    function loadLocalCache() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? normalizeData(JSON.parse(raw)) : getEmptyData();
+      } catch (e) {
+        return getEmptyData();
+      }
+    }
+
+    function setSyncBadge(mode) {
+      const badge = document.getElementById('sync-status-badge');
+      const dot = document.getElementById('sync-dot');
+      if (!badge || !dot) return;
+      if (mode === 'syncing') {
+        badge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-500/10 border border-orange-500/30 text-accent text-[11px] font-medium';
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-accent animate-pulse"></span>同步中...';
+        dot.className = 'w-2 h-2 rounded-full bg-accent animate-pulse shrink-0';
+      } else if (mode === 'error') {
+        badge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px] font-medium';
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span>離線快取';
+        dot.className = 'w-2 h-2 rounded-full bg-rose-400 shrink-0';
+      } else {
+        badge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-medium';
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>雲端已同步';
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400 shrink-0';
+      }
+    }
+
+    function saveData(d) {
+      const normalized = normalizeData(d);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+      if (!auth.currentUser || isRemoteUpdating) return;
+      setSyncBadge('syncing');
+      clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = setTimeout(async () => {
+        try {
+          await set(ref(db, DB_PATH), normalized);
+          setSyncBadge('synced');
+        } catch (err) {
+          console.error('Firebase 寫入失敗:', err);
+          setSyncBadge('error');
+          showToast('雲端同步失敗，已暫存於本機');
+        }
+      }, 220);
+    }
+
+    let state = {
+      data: loadLocalCache(),
+      currentPage: 'schedule',
+      scheduleDate: getTodayStr(),
+      scheduleStatusFilter: 'all',
+      checkoutSearch: '',
+      checkoutMonth: getCurrentMonthStr(),
+      customerSearch: '',
+      journalMonth: getCurrentMonthStr(),
+      journalFilter: 'all',
+      journalCategoryFilter: 'all',
+      payrollMonth: getCurrentMonthStr(),
+      reportsMonth: getCurrentMonthStr(),
+      charts: {}
+    };
+
+    const SCHEDULE_CATEGORIES = ['機油保養', '傳動整理', '煞車/輪胎', '改裝升級', '排氣管/傳動', '一般維修', '牽車/救援'];
+    const PAYMENT_METHODS = ['現金', '轉帳', '刷卡', 'LINE Pay'];
+    const EXPENSE_CATEGORIES = ['進貨零件', '店租水電', '工具耗材', '外送運費/雜支'];
+    const INCOME_CATEGORIES = ['工資/結帳收入', '其他收入'];
+    const STAFF_ROLES = ['店長／主技師', '管理者／財務', '技師', '學徒', '櫃檯'];
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      document.getElementById('toast-msg').textContent = msg;
+      el.classList.remove('opacity-0', 'pointer-events-none');
+      el.classList.add('opacity-100');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => {
+        el.classList.add('opacity-0', 'pointer-events-none');
+        el.classList.remove('opacity-100');
+      }, 2400);
+    }
+
+    window.toggleSidebar = (open) => {
+      const sidebar = document.getElementById('sidebar');
+      const overlay = document.getElementById('mobile-overlay');
+      if (open) { sidebar.classList.remove('-translate-x-full'); overlay.classList.remove('hidden'); }
+      else { sidebar.classList.add('-translate-x-full'); overlay.classList.add('hidden'); }
+    };
+
+    window.openModal = (title, htmlContent, maxWidthClass = 'max-w-lg') => {
+      document.getElementById('modal-title').textContent = title;
+      document.getElementById('modal-body').innerHTML = htmlContent;
+      const box = document.getElementById('modal-box');
+      box.className = `bg-card border border-metal rounded-3xl shadow-2xl w-full ${maxWidthClass} max-h-[90vh] flex flex-col overflow-hidden animate-fade-in`;
+      const container = document.getElementById('modal-container');
+      container.classList.remove('hidden');
+      container.classList.add('flex');
+      lucide.createIcons();
+    };
+
+    window.closeModal = () => {
+      const container = document.getElementById('modal-container');
+      container.classList.add('hidden');
+      container.classList.remove('flex');
+    };
+
+    document.getElementById('modal-container').addEventListener('click', (e) => {
+      if (e.target.id === 'modal-container') closeModal();
+    });
+
+    function getCurrentManager() {
+      return state.data.staff.find(s => s.id === state.data.currentManagerId) || state.data.staff[0];
+    }
+
+    window.setManager = (staffId) => {
+      const target = state.data.staff.find(s => s.id === staffId);
+      if (!target) return;
+      state.data.currentManagerId = target.id;
+      saveData(state.data);
+      updateManagerDisplay();
+      showToast(`已切換管理身分：${target.name}`);
+    };
+
+    window.switchCurrentManager = () => {
+      const managers = state.data.staff.filter(s => s.isManager);
+      const list = managers.length >= 2 ? managers : state.data.staff;
+      const idx = list.findIndex(s => s.id === state.data.currentManagerId);
+      const next = list[(idx + 1) % list.length];
+      if (next) setManager(next.id);
+    };
+
+    function updateManagerDisplay() {
+      const mgr = getCurrentManager();
+      if (!mgr) return;
+      document.getElementById('sidebar-user-name').textContent = mgr.name;
+      document.getElementById('sidebar-user-role').textContent = mgr.role;
+      const label = mgr.id === 'staff_1' ? `管理者 1：${mgr.name}` : mgr.id === 'staff_2' ? `管理者 2：${mgr.name}` : mgr.name;
+      document.getElementById('topbar-user-name').textContent = label;
+      const b1 = document.getElementById('mgr-btn-1');
+      const b2 = document.getElementById('mgr-btn-2');
+      if (b1 && b2) {
+        b1.className = mgr.id === 'staff_1'
+          ? 'px-2 py-1.5 rounded-lg text-xs font-semibold border border-accent bg-accent/15 text-accent transition-all truncate'
+          : 'px-2 py-1.5 rounded-lg text-xs font-medium border border-metal bg-base text-textMuted hover:text-white transition-all truncate';
+        b2.className = mgr.id === 'staff_2'
+          ? 'px-2 py-1.5 rounded-lg text-xs font-semibold border border-accent bg-accent/15 text-accent transition-all truncate'
+          : 'px-2 py-1.5 rounded-lg text-xs font-medium border border-metal bg-base text-textMuted hover:text-white transition-all truncate';
+      }
+    }
+
+    function getActiveStaff() { return state.data.staff.filter(s => s.status !== 'inactive'); }
+    function getStaffNames(staffIds) {
+      if (!staffIds || staffIds.length === 0) return '未指定';
+      return staffIds.map(id => (state.data.staff.find(x => x.id === id) || { name: '已離職/刪除' }).name).join('、');
+    }
+
+    const PAGE_TITLES = {
+      schedule: '每日行程安排及預約',
+      checkout: '結帳管理',
+      customers: '客戶資料管理',
+      journal: '日記帳',
+      payroll: '業績薪酬',
+      reports: '營運報表',
+      staff: '人員管理（新增員工／抽成設定）'
+    };
+
+    window.navigateTo = (page) => {
+      state.currentPage = page;
+      document.getElementById('page-title').textContent = PAGE_TITLES[page] || '';
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        if (btn.dataset.page === page) { btn.classList.add('nav-active'); btn.classList.remove('border-transparent'); }
+        else { btn.classList.remove('nav-active'); btn.classList.add('border-transparent'); }
+      });
+      toggleSidebar(false);
+      renderCurrentPage();
+    };
+
+    function destroyCharts() {
+      Object.values(state.charts).forEach(ch => { try { ch.destroy(); } catch (e) {} });
+      state.charts = {};
+    }
+
+    function renderCurrentPage() {
+      destroyCharts();
+      const container = document.getElementById('app-content');
+      container.classList.remove('animate-fade-in');
+      void container.offsetWidth;
+      container.classList.add('animate-fade-in');
+      switch (state.currentPage) {
+        case 'schedule': renderSchedulePage(container); break;
+        case 'checkout': renderCheckoutPage(container); break;
+        case 'customers': renderCustomersPage(container); break;
+        case 'journal': renderJournalPage(container); break;
+        case 'payroll': renderPayrollPage(container); break;
+        case 'reports': renderReportsPage(container); break;
+        case 'staff': renderStaffPage(container); break;
+      }
+      lucide.createIcons();
+    }
+
+    // 模組 1：每日行程安排及預約
+    function renderSchedulePage(container) {
+      const allDayItems = state.data.schedules.filter(s => s.date === state.scheduleDate).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+      const items = state.scheduleStatusFilter === 'all' ? allDayItems : allDayItems.filter(i => i.status === state.scheduleStatusFilter);
+      const statusBadge = (status) => {
+        if (status === 'completed') return `<span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">已完成</span>`;
+        if (status === 'in_progress') return `<span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-orange-500/15 text-accent border border-orange-500/30">施工中</span>`;
+        if (status === 'cancelled') return `<span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-rose-500/15 text-rose-400 border border-rose-500/30">已取消</span>`;
+        return `<span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-zinc-700/40 text-zinc-300 border border-metal">待處理</span>`;
+      };
+      container.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div><h1 class="text-2xl font-bold text-white">每日行程安排及預約</h1><p class="text-sm text-textMuted mt-1">指派技師自動同步「人員管理」中的在職員工清單</p></div>
+          <button onclick="openScheduleModal()" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-accent hover:bg-accentDark text-white font-semibold text-sm shadow-lg shadow-orange-900/30 transition-all"><i data-lucide="plus" class="w-4 h-4"></i>新增預約工單</button>
+        </div>
+        <div class="bg-card border border-metal rounded-3xl p-3.5 mb-6 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="state.scheduleDate=addDays(state.scheduleDate,-1);renderCurrentPage()" class="p-2.5 rounded-xl bg-base hover:bg-cardHover border border-metal text-textMain"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+            <input type="date" value="${state.scheduleDate}" onchange="state.scheduleDate=this.value;renderCurrentPage()" class="px-3.5 py-2 rounded-xl bg-base border border-metal text-white font-semibold text-sm focus:outline-none focus:border-accent" />
+            <button onclick="state.scheduleDate=addDays(state.scheduleDate,1);renderCurrentPage()" class="p-2.5 rounded-xl bg-base hover:bg-cardHover border border-metal text-textMain"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+            <button onclick="state.scheduleDate=getTodayStr();renderCurrentPage()" class="px-3.5 py-2 rounded-xl bg-base hover:border-accent border border-metal text-accent font-medium text-sm">今天</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 bg-base p-1 rounded-xl border border-metal">
+            ${[['all','全部'],['pending','待處理'],['in_progress','施工中'],['completed','已完成'],['cancelled','已取消']].map(([k, label]) => `
+              <button onclick="state.scheduleStatusFilter='${k}';renderCurrentPage()" class="px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${state.scheduleStatusFilter === k ? 'bg-accent text-white' : 'text-textMuted hover:text-white'}">${label}</button>
+            `).join('')}
+          </div>
+        </div>
+        ${items.length === 0 ? `
+          <div class="bg-card border border-dashed border-metal rounded-3xl p-12 text-center">
+            <div class="w-14 h-14 mx-auto rounded-2xl bg-base border border-metal flex items-center justify-center text-accent mb-3"><i data-lucide="calendar-off" class="w-7 h-7"></i></div>
+            <div class="font-semibold text-white">目前沒有符合條件的預約工單</div>
+            <button onclick="openScheduleModal()" class="mt-4 px-4 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-medium">新增預約</button>
+          </div>
+        ` : `<div class="space-y-3.5">${items.map(sch => `
+          <div class="bg-card border border-metal rounded-3xl p-4 sm:p-5 hover:border-accent/50 transition-all">
+            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+              <div class="flex gap-4 min-w-0">
+                <div class="shrink-0 w-16 h-16 rounded-2xl bg-base border border-metal flex flex-col items-center justify-center">
+                  <span class="text-base font-bold text-accent leading-none">${sch.time || '--:--'}</span>
+                  <span class="text-[10px] text-textMuted mt-1">預約時間</span>
+                </div>
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2 mb-1">
+                    <span class="px-2.5 py-0.5 rounded-md bg-base border border-metal text-xs font-medium text-textMain">${sch.category}</span>
+                    ${statusBadge(sch.status)}
+                  </div>
+                  <h3 class="font-bold text-base text-white">${sch.customer}<span class="text-xs font-semibold text-accent ml-1.5">${sch.plate || ''}</span><span class="text-xs font-normal text-textMuted ml-1">${sch.bikeModel || ''}</span></h3>
+                  <p class="text-sm text-textMuted mt-1">${sch.item}</p>
+                  <div class="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2.5 text-xs text-textMuted">
+                    <span class="inline-flex items-center gap-1"><i data-lucide="wrench" class="w-3.5 h-3.5 text-accent"></i>技師：${getStaffNames(sch.staffIds)}</span>
+                    <span class="inline-flex items-center gap-1"><i data-lucide="coins" class="w-3.5 h-3.5 text-accent"></i>預估：<strong class="text-white">${formatMoney(sch.estimatedAmount)}</strong></span>
+                  </div>
+                </div>
+              </div>
+              <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-3 sm:pt-0 border-t sm:border-t-0 border-metal/60 shrink-0">
+                <button onclick="cycleScheduleStatus('${sch.id}')" class="px-3 py-2 rounded-xl bg-base hover:bg-cardHover border border-metal text-xs font-medium text-textMain">切換狀態</button>
+                <button onclick="goToCheckoutFromSchedule('${sch.id}')" class="px-3 py-2 rounded-xl bg-accent hover:bg-accentDark text-white text-xs font-medium inline-flex items-center gap-1"><i data-lucide="credit-card" class="w-3.5 h-3.5"></i>結帳</button>
+                <button onclick="openScheduleModal('${sch.id}')" class="p-2 rounded-xl bg-base hover:bg-cardHover border border-metal text-textMuted hover:text-white"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                <button onclick="deleteSchedule('${sch.id}')" class="p-2 rounded-xl bg-base hover:bg-rose-500/15 border border-metal text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+              </div>
+            </div>
+          </div>`).join('')}</div>`}
+      `;
+    }
+
+    window.cycleScheduleStatus = (id) => {
+      const sch = state.data.schedules.find(s => s.id === id);
+      if (!sch) return;
+      const order = ['pending', 'in_progress', 'completed', 'cancelled'];
+      sch.status = order[(order.indexOf(sch.status) + 1) % order.length];
+      saveData(state.data);
+      renderCurrentPage();
+      const map = { pending: '待處理', in_progress: '施工中', completed: '已完成', cancelled: '已取消' };
+      showToast(`狀態已更新：${map[sch.status]}`);
+    };
+
+    window.deleteSchedule = (id) => {
+      state.data.schedules = state.data.schedules.filter(s => s.id !== id);
+      saveData(state.data);
+      renderCurrentPage();
+      showToast('已刪除預約工單');
+    };
+
+    window.openScheduleModal = (editId = null) => {
+      const existing = editId ? state.data.schedules.find(s => s.id === editId) : null;
+      const staffChecks = getActiveStaff().map(s => {
+        const checked = existing ? (existing.staffIds || []).includes(s.id) : s.id === state.data.currentManagerId;
+        return `<label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-base border border-metal cursor-pointer text-sm text-textMain hover:border-accent/60"><input type="checkbox" name="staffIds" value="${s.id}" ${checked ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" /><span>${s.name}</span></label>`;
+      }).join('');
+      const html = `
+        <form id="schedule-form" class="space-y-4">
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">預約日期</label><input name="date" type="date" required value="${existing ? existing.date : state.scheduleDate}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">預約時間</label><input name="time" type="time" required value="${existing ? existing.time : '10:00'}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務類別</label><select name="category" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${SCHEDULE_CATEGORIES.map(c => `<option value="${c}" ${existing && existing.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">狀態</label><select name="status" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">
+              <option value="pending" ${!existing || existing.status === 'pending' ? 'selected' : ''}>待處理</option>
+              <option value="in_progress" ${existing && existing.status === 'in_progress' ? 'selected' : ''}>施工中</option>
+              <option value="completed" ${existing && existing.status === 'completed' ? 'selected' : ''}>已完成</option>
+              <option value="cancelled" ${existing && existing.status === 'cancelled' ? 'selected' : ''}>已取消</option>
+            </select></div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車主姓名</label><input name="customer" type="text" required value="${existing ? existing.customer : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車牌</label><input name="plate" type="text" value="${existing ? (existing.plate || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm uppercase" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車款</label><input name="bikeModel" type="text" value="${existing ? (existing.bikeModel || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          </div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務項目</label><textarea name="item" rows="2" required class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${existing ? existing.item : ''}</textarea></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">預估金額 (NT$)</label><input name="estimatedAmount" type="number" min="0" value="${existing ? existing.estimatedAmount : 0}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">指派技師</label><div class="flex flex-wrap gap-2">${staffChecks}</div></div>
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button>
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">${existing ? '儲存修改' : '新增預約'}</button>
+          </div>
+        </form>`;
+      openModal(existing ? '編輯預約工單' : '新增預約工單', html);
+      document.getElementById('schedule-form').onsubmit = (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const staffIds = fd.getAll('staffIds');
+        const payload = {
+          id: existing ? existing.id : generateId('sch'), date: fd.get('date'), time: fd.get('time'),
+          category: fd.get('category'), status: fd.get('status'), customer: fd.get('customer').trim(),
+          plate: fd.get('plate').trim().toUpperCase(), bikeModel: fd.get('bikeModel').trim(),
+          item: fd.get('item').trim(), estimatedAmount: Number(fd.get('estimatedAmount')) || 0,
+          staffIds: staffIds.length ? staffIds : [state.data.currentManagerId]
+        };
+        if (existing) { const idx = state.data.schedules.findIndex(s => s.id === existing.id); if (idx !== -1) state.data.schedules[idx] = payload; }
+        else state.data.schedules.push(payload);
+        state.scheduleDate = payload.date;
+        saveData(state.data);
+        closeModal();
+        renderCurrentPage();
+        showToast(existing ? '已更新預約工單' : '已新增預約工單');
+      };
+    };
+
+    window.goToCheckoutFromSchedule = (schId) => {
+      const sch = state.data.schedules.find(s => s.id === schId);
+      if (!sch) return;
+      navigateTo('checkout');
+      setTimeout(() => openCheckoutModal(sch), 60);
+    };
+
+    // 模組 2：結帳管理
+    function renderCheckoutPage(container) {
+      const search = state.checkoutSearch.trim().toLowerCase();
+      const filtered = state.data.checkouts
+        .filter(c => c.date.startsWith(state.checkoutMonth))
+        .filter(c => !search || (c.orderNo + c.customer + (c.plate || '') + c.item + c.paymentMethod).toLowerCase().includes(search))
+        .sort((a, b) => b.date.localeCompare(a.date));
+      const totalRevenue = filtered.reduce((acc, c) => acc + (Number(c.amount) || 0), 0);
+      container.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div><h1 class="text-2xl font-bold text-white">結帳管理</h1><p class="text-sm text-textMuted mt-1">支援拆分「工資」與「零件/改裝品」金額，自動計算薪酬並寫入日記帳</p></div>
+          <button onclick="openCheckoutModal()" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-accent hover:bg-accentDark text-white font-semibold text-sm shadow-lg shadow-orange-900/30 transition-all"><i data-lucide="plus" class="w-4 h-4"></i>建立結帳單</button>
+        </div>
+        <div class="bg-card border border-metal rounded-3xl p-4 mb-6 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="state.checkoutMonth=shiftMonth(state.checkoutMonth,-1);renderCurrentPage()" class="p-2 rounded-xl bg-base border border-metal hover:border-accent text-textMain"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+            <input type="month" value="${state.checkoutMonth}" onchange="state.checkoutMonth=this.value;renderCurrentPage()" class="px-3 py-2 rounded-xl bg-base border border-metal text-sm font-semibold text-white" />
+            <button onclick="state.checkoutMonth=shiftMonth(state.checkoutMonth,1);renderCurrentPage()" class="p-2 rounded-xl bg-base border border-metal hover:border-accent text-textMain"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+          </div>
+          <div class="flex flex-col sm:flex-row sm:items-center gap-3 flex-1 md:max-w-md">
+            <div class="relative flex-1"><i data-lucide="search" class="w-4 h-4 text-textMuted absolute left-3.5 top-1/2 -translate-y-1/2"></i><input type="text" placeholder="搜尋單號、車主、車牌、項目..." value="${state.checkoutSearch}" oninput="state.checkoutSearch=this.value;renderCheckoutTableOnly()" class="w-full pl-9 pr-3 py-2 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div class="text-sm text-textMuted whitespace-nowrap">合計：<strong id="checkout-sum" class="text-accent text-base">${formatMoney(totalRevenue)}</strong></div>
+          </div>
+        </div>
+        <div class="bg-card border border-metal rounded-3xl overflow-hidden"><div class="overflow-x-auto"><table class="w-full text-left border-collapse min-w-[760px]">
+          <thead><tr class="bg-surface border-b border-metal text-xs font-semibold text-textMuted">
+            <th class="py-3.5 px-4">日期 / 單號</th><th class="py-3.5 px-4">車主 / 車牌</th><th class="py-3.5 px-4">服務項目</th><th class="py-3.5 px-4 text-right">工資 / 零件</th><th class="py-3.5 px-4">付款方式</th><th class="py-3.5 px-4">指派技師</th><th class="py-3.5 px-4 text-right">總金額</th><th class="py-3.5 px-4 text-center">操作</th>
+          </tr></thead>
+          <tbody id="checkout-tbody" class="divide-y divide-metal/60 text-sm">${buildCheckoutRows(filtered)}</tbody>
+        </table></div></div>`;
+    }
+
+    function buildCheckoutRows(filtered) {
+      if (filtered.length === 0) return `<tr><td colspan="8" class="py-12 text-center text-textMuted">尚無符合條件的結帳紀錄</td></tr>`;
+      return filtered.map(c => `
+        <tr class="hover:bg-cardHover/60 transition-colors">
+          <td class="py-3.5 px-4 whitespace-nowrap"><div class="font-medium text-white">${c.date}</div><div class="text-xs text-textMuted">${c.orderNo}</div></td>
+          <td class="py-3.5 px-4"><div class="font-medium text-white">${c.customer}</div><div class="text-xs text-textMuted">${c.plate || ''} ${c.bikeModel || ''}</div></td>
+          <td class="py-3.5 px-4 max-w-[200px] text-textMain">${c.item}</td>
+          <td class="py-3.5 px-4 text-right whitespace-nowrap text-xs"><div class="text-emerald-400">工 ${formatMoney(c.laborAmount)}</div><div class="text-sky-400">料 ${formatMoney(c.partsAmount)}</div></td>
+          <td class="py-3.5 px-4 whitespace-nowrap"><span class="px-2.5 py-1 rounded-full text-xs font-medium bg-base border border-metal text-textMain">${c.paymentMethod}</span></td>
+          <td class="py-3.5 px-4 whitespace-nowrap text-textMain">${getStaffNames(c.staffIds)}</td>
+          <td class="py-3.5 px-4 text-right font-bold text-accent whitespace-nowrap">${formatMoney(c.amount)}</td>
+          <td class="py-3.5 px-4 text-center"><button onclick="deleteCheckout('${c.id}')" class="p-2 rounded-xl hover:bg-rose-500/15 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
+        </tr>`).join('');
+    }
+
+    window.renderCheckoutTableOnly = () => {
+      const search = state.checkoutSearch.trim().toLowerCase();
+      const filtered = state.data.checkouts.filter(c => c.date.startsWith(state.checkoutMonth)).filter(c => !search || (c.orderNo + c.customer + (c.plate || '') + c.item + c.paymentMethod).toLowerCase().includes(search)).sort((a, b) => b.date.localeCompare(a.date));
+      document.getElementById('checkout-tbody').innerHTML = buildCheckoutRows(filtered);
+      document.getElementById('checkout-sum').textContent = formatMoney(filtered.reduce((a, b) => a + (Number(b.amount) || 0), 0));
+      lucide.createIcons();
+    };
+
+    window.openCheckoutModal = (prefillSchedule = null) => {
+      const today = getTodayStr();
+      const defaultOrderNo = `PVH-${today.replace(/-/g, '')}-${String(state.data.checkouts.length + 1).padStart(2, '0')}`;
+      const staffChecks = getActiveStaff().map(s => {
+        const checked = prefillSchedule ? (prefillSchedule.staffIds || []).includes(s.id) : s.id === state.data.currentManagerId;
+        return `<label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-base border border-metal cursor-pointer text-sm text-textMain hover:border-accent/60"><input type="checkbox" name="staffIds" value="${s.id}" ${checked ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" /><span>${s.name}</span></label>`;
+      }).join('');
+      const html = `
+        <form id="checkout-form" class="space-y-4">
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">日期</label><input name="date" type="date" required value="${prefillSchedule ? prefillSchedule.date : today}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">結帳單號</label><input name="orderNo" type="text" required value="${defaultOrderNo}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車主姓名</label><input name="customer" type="text" required value="${prefillSchedule ? prefillSchedule.customer : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車牌</label><input name="plate" type="text" value="${prefillSchedule ? (prefillSchedule.plate || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm uppercase" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車款</label><input name="bikeModel" type="text" value="${prefillSchedule ? (prefillSchedule.bikeModel || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          </div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務項目明細</label><input name="item" type="text" required value="${prefillSchedule ? prefillSchedule.item : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-emerald-400 mb-1.5">工資金額 (NT$)</label><input name="laborAmount" type="number" min="0" value="${prefillSchedule ? Math.round((prefillSchedule.estimatedAmount || 0) * 0.4) : 1000}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm font-bold" /></div>
+            <div><label class="block text-xs font-medium text-sky-400 mb-1.5">零件／改裝品金額 (NT$)</label><input name="partsAmount" type="number" min="0" value="${prefillSchedule ? Math.round((prefillSchedule.estimatedAmount || 0) * 0.6) : 0}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm font-bold" /></div>
+          </div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">付款方式</label><select name="paymentMethod" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${PAYMENT_METHODS.map(p => `<option value="${p}">${p}</option>`).join('')}</select></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">指定技師</label><div class="flex flex-wrap gap-2">${staffChecks}</div></div>
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button>
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">確認結帳並自動記帳</button>
+          </div>
+        </form>`;
+      openModal(prefillSchedule ? '預約工單快速結帳' : '建立結帳單', html);
+      document.getElementById('checkout-form').onsubmit = (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const laborAmount = Number(fd.get('laborAmount')) || 0;
+        const partsAmount = Number(fd.get('partsAmount')) || 0;
+        const total = laborAmount + partsAmount;
+        const staffIds = fd.getAll('staffIds');
+        const mgr = getCurrentManager();
+        const chk = {
+          id: generateId('chk'), orderNo: fd.get('orderNo').trim(), date: fd.get('date'),
+          customer: fd.get('customer').trim(), plate: fd.get('plate').trim().toUpperCase(),
+          bikeModel: fd.get('bikeModel').trim(), item: fd.get('item').trim(),
+          laborAmount, partsAmount, amount: total, paymentMethod: fd.get('paymentMethod'),
+          staffIds: staffIds.length ? staffIds : [state.data.currentManagerId]
+        };
+        state.data.checkouts.push(chk);
+        state.data.journal.push({
+          id: generateId('jrn'), date: chk.date, type: 'income', category: '工資/結帳收入',
+          item: `[${chk.orderNo}] ${chk.customer} (${chk.plate || '散客'}) - ${chk.item}`,
+          amount: total, note: chk.paymentMethod, operator: mgr ? mgr.name : '系統', refId: chk.id
+        });
+        const cust = state.data.customers.find(c => c.name === chk.customer || (c.plate && chk.plate === c.plate));
+        if (cust) { cust.totalSpent = (Number(cust.totalSpent) || 0) + total; cust.visitCount = (Number(cust.visitCount) || 0) + 1; }
+        if (prefillSchedule) { const sch = state.data.schedules.find(s => s.id === prefillSchedule.id); if (sch) sch.status = 'completed'; }
+        state.checkoutMonth = chk.date.slice(0, 7);
+        saveData(state.data);
+        closeModal();
+        renderCurrentPage();
+        showToast('結帳完成，已自動寫入日記帳與業績薪酬');
+      };
+    };
+
+    window.deleteCheckout = (id) => {
+      state.data.checkouts = state.data.checkouts.filter(c => c.id !== id);
+      state.data.journal = state.data.journal.filter(j => j.refId !== id);
+      saveData(state.data);
+      renderCurrentPage();
+      showToast('已刪除結帳單及對應日記帳');
+    };
+
+    // 模組 3：客戶資料管理
+    function renderCustomersPage(container) {
+      const q = state.customerSearch.trim().toLowerCase();
+      const filtered = state.data.customers.filter(c => !q || (c.name + c.phone + c.bikeModel + c.plate + (c.notes || '')).toLowerCase().includes(q));
+      container.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div><h1 class="text-2xl font-bold text-white">客戶資料管理</h1><p class="text-sm text-textMuted mt-1">支援姓名、電話、車款或車牌即時搜尋，點選卡片可檢視歷史紀錄</p></div>
+          <button onclick="openCustomerModal()" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-accent hover:bg-accentDark text-white font-semibold text-sm shadow-lg shadow-orange-900/30 transition-all"><i data-lucide="user-plus" class="w-4 h-4"></i>新增車主資料</button>
+        </div>
+        <div class="bg-card border border-metal rounded-3xl p-4 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="relative flex-1 max-w-md"><i data-lucide="search" class="w-4 h-4 text-textMuted absolute left-3.5 top-1/2 -translate-y-1/2"></i><input type="text" placeholder="搜尋姓名、電話、車款或車牌號碼..." value="${state.customerSearch}" oninput="state.customerSearch=this.value;renderCustomerGridOnly()" class="w-full pl-9 pr-3 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div class="text-sm text-textMuted">共建檔 <strong id="customer-count" class="text-white">${filtered.length}</strong> 位車主</div>
+        </div>
+        <div id="customer-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">${buildCustomerCards(filtered)}</div>`;
+    }
+
+    function buildCustomerCards(list) {
+      if (list.length === 0) return `<div class="col-span-full bg-card border border-dashed border-metal rounded-3xl p-12 text-center text-textMuted">尚無車主資料，點擊右上角「新增車主資料」開始建檔</div>`;
+      return list.map(c => `
+        <div onclick="openCustomerDetailModal('${c.id}')" class="bg-card border border-metal hover:border-accent/60 rounded-3xl p-5 cursor-pointer transition-all flex flex-col justify-between group">
+          <div>
+            <div class="flex items-start justify-between gap-3 mb-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-11 h-11 rounded-2xl bg-base border border-metal group-hover:border-accent/50 text-accent flex items-center justify-center font-bold text-base shrink-0">${c.name.slice(0, 1)}</div>
+                <div class="min-w-0"><h3 class="font-bold text-base text-white truncate">${c.name}</h3><div class="text-xs text-textMuted">${c.phone}</div></div>
+              </div>
+              <span class="px-2.5 py-1 rounded-lg bg-base border border-metal text-xs font-bold tracking-wider text-accent shrink-0">${c.plate}</span>
+            </div>
+            <div class="text-sm text-textMain flex items-center gap-1.5 mb-2"><i data-lucide="bike" class="w-4 h-4 text-textMuted shrink-0"></i><span class="truncate">${c.bikeModel}</span></div>
+            <p class="text-xs text-textMuted line-clamp-2 min-h-[32px]">${c.notes || '尚無維修/改裝偏好備註'}</p>
+          </div>
+          <div class="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-metal/70">
+            <div><div class="text-[11px] text-textMuted">累積消費</div><div class="font-bold text-sm text-white">${formatMoney(c.totalSpent)}</div></div>
+            <div class="text-right"><div class="text-[11px] text-textMuted">來店次數</div><div class="font-bold text-sm text-accent">${c.visitCount} 次</div></div>
+          </div>
+        </div>`).join('');
+    }
+
+    window.renderCustomerGridOnly = () => {
+      const q = state.customerSearch.trim().toLowerCase();
+      const filtered = state.data.customers.filter(c => !q || (c.name + c.phone + c.bikeModel + c.plate + (c.notes || '')).toLowerCase().includes(q));
+      document.getElementById('customer-grid').innerHTML = buildCustomerCards(filtered);
+      document.getElementById('customer-count').textContent = filtered.length;
+      lucide.createIcons();
+    };
+
+    window.openCustomerDetailModal = (custId) => {
+      const c = state.data.customers.find(x => x.id === custId);
+      if (!c) return;
+      const history = state.data.checkouts.filter(k => k.customer === c.name || (c.plate && k.plate === c.plate)).sort((a, b) => b.date.localeCompare(a.date));
+      const html = `
+        <div class="space-y-5">
+          <div class="flex items-start justify-between gap-3">
+            <div><div class="flex items-center gap-2"><h4 class="text-xl font-bold text-white">${c.name}</h4><span class="px-2.5 py-0.5 rounded-lg bg-base border border-metal text-xs font-bold text-accent">${c.plate}</span></div><div class="text-sm text-textMuted mt-1">${c.phone} ｜ ${c.bikeModel}</div></div>
+            <div class="flex items-center gap-1.5">
+              <button onclick="closeModal();openCustomerModal('${c.id}')" class="p-2 rounded-xl bg-base border border-metal hover:border-accent text-textMuted hover:text-white"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+              <button onclick="deleteCustomer('${c.id}')" class="p-2 rounded-xl bg-base border border-metal hover:border-rose-500 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="p-3.5 rounded-2xl bg-base border border-metal"><div class="text-xs text-textMuted">累積消費金額</div><div class="text-xl font-bold text-accent mt-0.5">${formatMoney(c.totalSpent)}</div></div>
+            <div class="p-3.5 rounded-2xl bg-base border border-metal"><div class="text-xs text-textMuted">來店次數</div><div class="text-xl font-bold text-white mt-0.5">${c.visitCount} 次</div></div>
+          </div>
+          <div class="p-4 rounded-2xl bg-base border border-metal"><div class="text-xs font-semibold text-accent mb-1">維修／改裝偏好備註</div><div class="text-sm text-textMain">${c.notes || '尚無備註紀錄'}</div></div>
+          <div>
+            <div class="text-xs font-semibold text-textMuted mb-2.5">歷史消費與保養紀錄 (${history.length})</div>
+            ${history.length === 0 ? `<div class="p-5 rounded-2xl bg-base border border-dashed border-metal text-center text-xs text-textMuted">尚無歷史紀錄</div>` : `<div class="space-y-2">${history.map(h => `<div class="p-3 rounded-2xl bg-base border border-metal flex items-center justify-between gap-3"><div class="min-w-0"><div class="text-xs text-textMuted">${h.date} • ${h.paymentMethod}</div><div class="text-sm text-white truncate mt-0.5">${h.item}</div></div><div class="font-bold text-sm text-accent shrink-0">${formatMoney(h.amount)}</div></div>`).join('')}</div>`}
+          </div>
+        </div>`;
+      openModal('車主詳細資料', html, 'max-w-xl');
+    };
+
+    window.openCustomerModal = (editId = null) => {
+      const existing = editId ? state.data.customers.find(c => c.id === editId) : null;
+      const html = `
+        <form id="customer-form" class="space-y-4">
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車主姓名</label><input name="name" type="text" required value="${existing ? existing.name : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">聯絡電話</label><input name="phone" type="text" required value="${existing ? existing.phone : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">愛車型號</label><input name="bikeModel" type="text" required value="${existing ? existing.bikeModel : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車牌號碼</label><input name="plate" type="text" required value="${existing ? existing.plate : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm uppercase" /></div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">累積消費 (NT$)</label><input name="totalSpent" type="number" min="0" value="${existing ? existing.totalSpent : 0}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">來店次數</label><input name="visitCount" type="number" min="0" value="${existing ? existing.visitCount : 1}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          </div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">維修／改裝偏好備註</label><textarea name="notes" rows="3" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${existing ? (existing.notes || '') : ''}</textarea></div>
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button>
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">${existing ? '儲存修改' : '新增車主'}</button>
+          </div>
+        </form>`;
+      openModal(existing ? '編輯車主資料' : '新增車主資料', html);
+      document.getElementById('customer-form').onsubmit = (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const payload = {
+          id: existing ? existing.id : generateId('cust'), name: fd.get('name').trim(), phone: fd.get('phone').trim(),
+          bikeModel: fd.get('bikeModel').trim(), plate: fd.get('plate').trim().toUpperCase(),
+          totalSpent: Number(fd.get('totalSpent')) || 0, visitCount: Number(fd.get('visitCount')) || 0, notes: fd.get('notes').trim()
+        };
+        if (existing) { const idx = state.data.customers.findIndex(c => c.id === existing.id); if (idx !== -1) state.data.customers[idx] = payload; }
+        else state.data.customers.unshift(payload);
+        saveData(state.data);
+        closeModal();
+        renderCurrentPage();
+        showToast(existing ? '已更新車主資料' : '已新增車主資料');
+      };
+    };
+
+    window.deleteCustomer = (id) => {
+      state.data.customers = state.data.customers.filter(c => c.id !== id);
+      saveData(state.data);
+      closeModal();
+      renderCurrentPage();
+      showToast('已刪除車主資料');
+    };
+
+    // 模組 4：日記帳
+    function renderJournalPage(container) {
+      const monthItems = state.data.journal.filter(j => j.date.startsWith(state.journalMonth)).sort((a, b) => b.date.localeCompare(a.date));
+      const totalIncome = monthItems.filter(j => j.type === 'income').reduce((a, b) => a + (Number(b.amount) || 0), 0);
+      const totalExpense = monthItems.filter(j => j.type === 'expense').reduce((a, b) => a + (Number(b.amount) || 0), 0);
+      const filtered = monthItems.filter(j => state.journalFilter === 'all' || j.type === state.journalFilter).filter(j => state.journalCategoryFilter === 'all' || j.category === state.journalCategoryFilter);
+      const allCats = [...new Set(monthItems.map(j => j.category))];
+      container.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div><h1 class="text-2xl font-bold text-white">日記帳</h1><p class="text-sm text-textMuted mt-1">記錄每日進貨零件、店租、水電、雜支與工資結帳收入</p></div>
+          <button onclick="openJournalModal()" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-accent hover:bg-accentDark text-white font-semibold text-sm shadow-lg shadow-orange-900/30 transition-all"><i data-lucide="plus" class="w-4 h-4"></i>新增收支明細</button>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+          <div class="bg-card border border-metal rounded-3xl p-5"><div class="text-xs text-textMuted mb-1">本月總收入</div><div class="text-2xl font-bold text-emerald-400">${formatMoney(totalIncome)}</div></div>
+          <div class="bg-card border border-metal rounded-3xl p-5"><div class="text-xs text-textMuted mb-1">本月總支出</div><div class="text-2xl font-bold text-rose-400">${formatMoney(totalExpense)}</div></div>
+          <div class="bg-card border border-accent/40 rounded-3xl p-5 bg-gradient-to-br from-card to-orange-500/10"><div class="text-xs text-textMuted mb-1">淨現金流</div><div class="text-2xl font-bold text-accent">${formatMoney(totalIncome - totalExpense)}</div></div>
+        </div>
+        <div class="bg-card border border-metal rounded-3xl p-4 mb-6 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="state.journalMonth=shiftMonth(state.journalMonth,-1);renderCurrentPage()" class="p-2 rounded-xl bg-base border border-metal hover:border-accent"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+            <input type="month" value="${state.journalMonth}" onchange="state.journalMonth=this.value;renderCurrentPage()" class="px-3 py-2 rounded-xl bg-base border border-metal text-sm font-semibold text-white" />
+            <button onclick="state.journalMonth=shiftMonth(state.journalMonth,1);renderCurrentPage()" class="p-2 rounded-xl bg-base border border-metal hover:border-accent"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+            <select onchange="state.journalCategoryFilter=this.value;renderCurrentPage()" class="px-3 py-2 rounded-xl bg-base border border-metal text-xs text-textMain">
+              <option value="all">所有分類</option>
+              ${allCats.map(c => `<option value="${c}" ${state.journalCategoryFilter === c ? 'selected' : ''}>${c}</option>`).join('')}
+            </select>
+          </div>
+          <div class="flex items-center gap-1.5 bg-base p-1 rounded-xl border border-metal">
+            ${[['all','全部'],['income','收入'],['expense','支出']].map(([k, l]) => `<button onclick="state.journalFilter='${k}';renderCurrentPage()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold ${state.journalFilter === k ? 'bg-accent text-white' : 'text-textMuted hover:text-white'}">${l}</button>`).join('')}
+          </div>
+        </div>
+        <div class="bg-card border border-metal rounded-3xl overflow-hidden"><div class="overflow-x-auto"><table class="w-full text-left border-collapse min-w-[640px]">
+          <thead><tr class="bg-surface border-b border-metal text-xs font-semibold text-textMuted"><th class="py-3.5 px-4">日期</th><th class="py-3.5 px-4">分類</th><th class="py-3.5 px-4">說明</th><th class="py-3.5 px-4">紀錄人</th><th class="py-3.5 px-4 text-right">金額</th><th class="py-3.5 px-4 text-center">操作</th></tr></thead>
+          <tbody class="divide-y divide-metal/60 text-sm">${filtered.length === 0 ? `<tr><td colspan="6" class="py-12 text-center text-textMuted">尚無符合條件的帳目</td></tr>` : filtered.map(j => `
+            <tr class="hover:bg-cardHover/60">
+              <td class="py-3.5 px-4 whitespace-nowrap text-textMain">${j.date}</td>
+              <td class="py-3.5 px-4 whitespace-nowrap"><span class="px-2.5 py-0.5 rounded-full text-xs font-medium ${j.type === 'income' ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'}">${j.category}</span></td>
+              <td class="py-3.5 px-4 text-white">${j.item}${j.note ? `<span class="block text-xs text-textMuted">${j.note}</span>` : ''}</td>
+              <td class="py-3.5 px-4 text-textMuted text-xs whitespace-nowrap">${j.operator || '-'}</td>
+              <td class="py-3.5 px-4 text-right font-bold whitespace-nowrap ${j.type === 'income' ? 'text-emerald-400' : 'text-rose-400'}">${j.type === 'income' ? '+' : '-'}${formatMoney(j.amount)}</td>
+              <td class="py-3.5 px-4 text-center"><button onclick="deleteJournal('${j.id}')" class="p-2 rounded-xl hover:bg-rose-500/15 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
+            </tr>`).join('')}</tbody>
+        </table></div></div>`;
+    }
+
+    window.openJournalModal = () => {
+      const html = `
+        <form id="journal-form" class="space-y-4">
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">日期</label><input name="date" type="date" required value="${getTodayStr()}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">類型</label><select name="type" id="jrn-type-select" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm"><option value="expense">支出</option><option value="income">收入</option></select></div>
+          </div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">分類</label><select name="category" id="jrn-cat-select" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${EXPENSE_CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('')}</select></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">項目說明</label><input name="item" type="text" required class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">金額 (NT$)</label><input name="amount" type="number" min="1" required class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm font-bold" /></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">備註</label><input name="note" type="text" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div class="pt-2 flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button><button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">儲存帳目</button></div>
+        </form>`;
+      openModal('新增日記帳', html);
+      document.getElementById('jrn-type-select').onchange = (e) => {
+        const list = e.target.value === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+        document.getElementById('jrn-cat-select').innerHTML = list.map(c => `<option value="${c}">${c}</option>`).join('');
+      };
+      document.getElementById('journal-form').onsubmit = (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const mgr = getCurrentManager();
+        const rec = { id: generateId('jrn'), date: fd.get('date'), type: fd.get('type'), category: fd.get('category'), item: fd.get('item').trim(), amount: Number(fd.get('amount')) || 0, note: fd.get('note').trim(), operator: mgr ? mgr.name : '系統', refId: null };
+        state.data.journal.push(rec);
+        state.journalMonth = rec.date.slice(0, 7);
+        saveData(state.data);
+        closeModal();
+        renderCurrentPage();
+        showToast('已新增日記帳');
+      };
+    };
+
+    window.deleteJournal = (id) => {
+      state.data.journal = state.data.journal.filter(j => j.id !== id);
+      saveData(state.data);
+      renderCurrentPage();
+      showToast('已刪除該筆帳目');
+    };
+
+    // 模組 5：業績薪酬
+    function calculateStaffPayroll(staff, monthStr) {
+      const checkouts = state.data.checkouts.filter(c => c.date.startsWith(monthStr) && (c.staffIds || []).includes(staff.id));
+      let laborTotal = 0, partsTotal = 0;
+      checkouts.forEach(c => {
+        const shareCount = Math.max(1, (c.staffIds || []).length);
+        laborTotal += (Number(c.laborAmount) || 0) / shareCount;
+        partsTotal += (Number(c.partsAmount) || 0) / shareCount;
+      });
+      const laborRate = Number(staff.laborCommissionRate) || 0;
+      const partsRate = Number(staff.partsCommissionRate) || 0;
+      const laborCommission = Math.round(laborTotal * (laborRate / 100));
+      const partsCommission = Math.round(partsTotal * (partsRate / 100));
+      const totalCommission = laborCommission + partsCommission;
+      const baseSalary = Number(staff.baseSalary) || 0;
+      return { orderCount: checkouts.length, salesTotal: laborTotal + partsTotal, laborTotal, partsTotal, laborRate, partsRate, laborCommission, partsCommission, totalCommission, baseSalary, totalPay: baseSalary + totalCommission };
+    }
+
+    function renderPayrollPage(container) {
+      const cards = state.data.staff.map(s => {
+        const p = calculateStaffPayroll(s, state.payrollMonth);
+        return `
+          <div class="bg-card border border-metal rounded-3xl p-5 sm:p-6">
+            <div class="flex items-start justify-between gap-3 mb-4">
+              <div><span class="text-xs px-2.5 py-0.5 rounded-full bg-base border border-metal text-accent font-medium">${s.role}</span><h3 class="text-lg font-bold text-white mt-2">${s.name}</h3></div>
+              <div class="text-right"><div class="text-xs text-textMuted">預估應發薪資</div><div class="text-2xl font-bold text-accent">${formatMoney(p.totalPay)}</div></div>
+            </div>
+            <div class="grid grid-cols-3 gap-2.5 mb-4">
+              <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-textMuted">總業績 (${p.orderCount}單)</div><div class="font-bold text-sm text-white mt-0.5">${formatMoney(p.salesTotal)}</div></div>
+              <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-emerald-400">工資抽成 (${p.laborRate}%)</div><div class="font-bold text-sm text-emerald-400 mt-0.5">${formatMoney(p.laborCommission)}</div></div>
+              <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-sky-400">零件抽成 (${p.partsRate}%)</div><div class="font-bold text-sm text-sky-400 mt-0.5">${formatMoney(p.partsCommission)}</div></div>
+            </div>
+            <div class="space-y-1.5 text-sm border-t border-metal pt-3">
+              <div class="flex justify-between"><span class="text-textMuted">基本底薪</span><span class="font-medium text-white">${formatMoney(p.baseSalary)}</span></div>
+              <div class="flex justify-between"><span class="text-textMuted">抽成獎金合計</span><span class="font-medium text-emerald-400">+${formatMoney(p.totalCommission)}</span></div>
+            </div>
+          </div>`;
+      }).join('');
+      container.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div><h1 class="text-2xl font-bold text-white">業績薪酬</h1><p class="text-sm text-textMuted mt-1">即時連動「人員管理」中的底薪、工資抽成 (%) 與零件/改裝品抽成 (%)</p></div>
+          <div class="flex items-center gap-2 bg-card p-1.5 rounded-2xl border border-metal">
+            <button onclick="state.payrollMonth=shiftMonth(state.payrollMonth,-1);renderCurrentPage()" class="p-2 rounded-xl hover:bg-base text-textMain"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+            <input type="month" value="${state.payrollMonth}" onchange="state.payrollMonth=this.value;renderCurrentPage()" class="px-2 py-1 bg-transparent text-sm font-semibold text-white focus:outline-none" />
+            <button onclick="state.payrollMonth=shiftMonth(state.payrollMonth,1);renderCurrentPage()" class="p-2 rounded-xl hover:bg-base text-textMain"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">${cards}</div>`;
+    }
+
+    // 模組 6：營運報表
+    function renderReportsPage(container) {
+      const monthCheckouts = state.data.checkouts.filter(c => c.date.startsWith(state.reportsMonth));
+      const monthJournal = state.data.journal.filter(j => j.date.startsWith(state.reportsMonth));
+      const revenue = monthJournal.filter(j => j.type === 'income').reduce((a, b) => a + (Number(b.amount) || 0), 0);
+      const expense = monthJournal.filter(j => j.type === 'expense').reduce((a, b) => a + (Number(b.amount) || 0), 0);
+      const net = revenue - expense;
+      container.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div><h1 class="text-2xl font-bold text-white">營運報表</h1><p class="text-sm text-textMuted mt-1">本月總營收、總支出、淨利、來客數與各技師業績佔比</p></div>
+          <div class="flex items-center gap-2 bg-card p-1.5 rounded-2xl border border-metal">
+            <button onclick="state.reportsMonth=shiftMonth(state.reportsMonth,-1);renderCurrentPage()" class="p-2 rounded-xl hover:bg-base text-textMain"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+            <input type="month" value="${state.reportsMonth}" onchange="state.reportsMonth=this.value;renderCurrentPage()" class="px-2 py-1 bg-transparent text-sm font-semibold text-white focus:outline-none" />
+            <button onclick="state.reportsMonth=shiftMonth(state.reportsMonth,1);renderCurrentPage()" class="p-2 rounded-xl hover:bg-base text-textMain"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+          <div class="bg-card border border-metal rounded-3xl p-5"><div class="text-xs text-textMuted mb-1">總營收</div><div class="text-xl sm:text-2xl font-bold text-white">${formatMoney(revenue)}</div></div>
+          <div class="bg-card border border-metal rounded-3xl p-5"><div class="text-xs text-textMuted mb-1">總支出</div><div class="text-xl sm:text-2xl font-bold text-rose-400">${formatMoney(expense)}</div></div>
+          <div class="bg-card border border-accent/40 rounded-3xl p-5 bg-gradient-to-br from-card to-orange-500/10"><div class="text-xs text-textMuted mb-1">淨利</div><div class="text-xl sm:text-2xl font-bold text-accent">${formatMoney(net)}</div></div>
+          <div class="bg-card border border-metal rounded-3xl p-5"><div class="text-xs text-textMuted mb-1">來客數</div><div class="text-xl sm:text-2xl font-bold text-white">${monthCheckouts.length} 台</div></div>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div class="bg-card border border-metal rounded-3xl p-5"><h3 class="font-bold text-base text-white mb-4">各技師業績佔比</h3><div class="h-64 flex items-center justify-center"><canvas id="chart-staff-pie"></canvas></div></div>
+          <div class="bg-card border border-metal rounded-3xl p-5"><h3 class="font-bold text-base text-white mb-4">營收與支出比較</h3><div class="h-64 flex items-center justify-center"><canvas id="chart-bar"></canvas></div></div>
+        </div>`;
+      state.charts.pie = new Chart(document.getElementById('chart-staff-pie'), {
+        type: 'doughnut',
+        data: { labels: state.data.staff.map(s => s.name), datasets: [{ data: state.data.staff.map(s => Math.round(calculateStaffPayroll(s, state.reportsMonth).salesTotal)), backgroundColor: ['#f97316', '#38bdf8', '#10b981', '#a855f7', '#eab308'], borderWidth: 0 }] },
+        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: '#f3f4f6' } } } }
+      });
+      state.charts.bar = new Chart(document.getElementById('chart-bar'), {
+        type: 'bar',
+        data: { labels: ['總營收', '總支出', '淨利'], datasets: [{ data: [revenue, expense, net], backgroundColor: ['#10b981', '#f43f5e', '#f97316'], borderRadius: 10 }] },
+        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: '#2c313c' }, ticks: { color: '#9ca3af' } }, x: { grid: { display: false }, ticks: { color: '#f3f4f6' } } } }
+      });
+    }
+
+    // 模組 7：人員管理
+    function renderStaffPage(container) {
+      container.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div><h1 class="text-2xl font-bold text-white">人員管理</h1><p class="text-sm text-textMuted mt-1">新增員工後會即時同步出現在「預約指派技師」、「結帳指定技師」與「業績薪酬」</p></div>
+          <button onclick="openStaffModal()" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-accent hover:bg-accentDark text-white font-semibold text-sm shadow-lg shadow-orange-900/30 transition-all"><i data-lucide="user-plus" class="w-4 h-4"></i>+ 新增員工</button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">${state.data.staff.map(s => {
+          const isCurrent = s.id === state.data.currentManagerId;
+          return `
+            <div class="bg-card border ${isCurrent ? 'border-accent/70 shadow-lg shadow-orange-950/30' : 'border-metal'} rounded-3xl p-5 flex flex-col justify-between">
+              <div>
+                <div class="flex items-start justify-between gap-2 mb-4">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <div class="w-11 h-11 rounded-2xl bg-base border border-metal text-accent flex items-center justify-center font-bold text-lg shrink-0">${s.name.slice(0, 1)}</div>
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-1.5 flex-wrap"><h3 class="font-bold text-base text-white truncate">${s.name}</h3>${s.status === 'inactive' ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">已停用</span>` : `<span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">在職</span>`}</div>
+                      <div class="text-xs text-textMuted mt-0.5">${s.role}</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="space-y-1.5 text-xs text-textMuted mb-4">
+                  <div class="flex items-center gap-1.5"><i data-lucide="phone" class="w-3.5 h-3.5 text-accent"></i>${s.phone || '未填寫'}</div>
+                  <div class="flex items-center gap-1.5"><i data-lucide="calendar" class="w-3.5 h-3.5 text-accent"></i>到職日：${s.hireDate || '未填寫'}</div>
+                </div>
+                <div class="grid grid-cols-3 gap-2 mb-4">
+                  <div class="p-2.5 rounded-xl bg-base border border-metal text-center"><div class="text-[10px] text-textMuted">底薪</div><div class="font-bold text-xs text-white mt-0.5">${formatMoney(s.baseSalary)}</div></div>
+                  <div class="p-2.5 rounded-xl bg-base border border-metal text-center"><div class="text-[10px] text-emerald-400">工資抽成</div><div class="font-bold text-xs text-emerald-400 mt-0.5">${s.laborCommissionRate}%</div></div>
+                  <div class="p-2.5 rounded-xl bg-base border border-metal text-center"><div class="text-[10px] text-sky-400">零件抽成</div><div class="font-bold text-xs text-sky-400 mt-0.5">${s.partsCommissionRate}%</div></div>
+                </div>
+              </div>
+              <div class="flex items-center justify-end gap-2 pt-3 border-t border-metal">
+                <button onclick="openStaffModal('${s.id}')" class="px-3.5 py-2 rounded-xl bg-base hover:bg-cardHover border border-metal text-xs font-medium text-white inline-flex items-center gap-1"><i data-lucide="sliders" class="w-3.5 h-3.5 text-accent"></i>編輯 / 抽成</button>
+                ${!s.isManager ? `<button onclick="deleteStaff('${s.id}')" class="p-2 rounded-xl bg-base hover:bg-rose-500/15 border border-metal text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>` : ''}
+              </div>
+            </div>`;
+        }).join('')}</div>`;
+    }
+
+    window.openStaffModal = (editId = null) => {
+      const existing = editId ? state.data.staff.find(s => s.id === editId) : null;
+      const html = `
+        <form id="staff-form" class="space-y-4">
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">姓名</label><input name="name" type="text" required value="${existing ? existing.name : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">職稱</label><select name="role" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${STAFF_ROLES.map(r => `<option value="${r}" ${existing && existing.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">聯絡電話</label><input name="phone" type="text" value="${existing ? (existing.phone || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">到職日</label><input name="hireDate" type="date" value="${existing ? (existing.hireDate || getTodayStr()) : getTodayStr()}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">底薪 (NT$)</label><input name="baseSalary" type="number" min="0" required value="${existing ? existing.baseSalary : 30000}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm font-bold" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">在職狀態</label><select name="status" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm"><option value="active" ${!existing || existing.status !== 'inactive' ? 'selected' : ''}>在職</option><option value="inactive" ${existing && existing.status === 'inactive' ? 'selected' : ''}>停用 / 離職</option></select></div>
+          </div>
+          <div class="grid grid-cols-2 gap-3 p-3.5 rounded-2xl bg-base border border-metal">
+            <div><label class="block text-xs font-medium text-emerald-400 mb-1.5">工資抽成比例 (%)</label><input name="laborCommissionRate" type="number" min="0" max="100" step="0.5" required value="${existing ? existing.laborCommissionRate : 15}" class="w-full px-3 py-2 rounded-xl bg-card border border-metal text-emerald-400 text-sm font-bold" /></div>
+            <div><label class="block text-xs font-medium text-sky-400 mb-1.5">零件/改裝品抽成 (%)</label><input name="partsCommissionRate" type="number" min="0" max="100" step="0.5" required value="${existing ? existing.partsCommissionRate : 5}" class="w-full px-3 py-2 rounded-xl bg-card border border-metal text-sky-400 text-sm font-bold" /></div>
+          </div>
+          <div class="pt-2 flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button><button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">${existing ? '儲存設定' : '新增員工'}</button></div>
+        </form>`;
+      openModal(existing ? `編輯員工 - ${existing.name}` : '新增員工', html);
+      document.getElementById('staff-form').onsubmit = (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const payload = { id: existing ? existing.id : generateId('staff'), name: fd.get('name').trim(), role: fd.get('role'), phone: fd.get('phone').trim(), hireDate: fd.get('hireDate'), baseSalary: Number(fd.get('baseSalary')) || 0, laborCommissionRate: Number(fd.get('laborCommissionRate')) || 0, partsCommissionRate: Number(fd.get('partsCommissionRate')) || 0, status: fd.get('status'), isManager: existing ? existing.isManager : false };
+        if (existing) { const idx = state.data.staff.findIndex(s => s.id === existing.id); if (idx !== -1) state.data.staff[idx] = payload; }
+        else state.data.staff.push(payload);
+        saveData(state.data);
+        updateManagerDisplay();
+        closeModal();
+        renderCurrentPage();
+        showToast(existing ? '已更新員工資料與抽成設定' : `已新增員工：${payload.name}`);
+      };
+    };
+
+    window.deleteStaff = (id) => {
+      state.data.staff = state.data.staff.filter(s => s.id !== id);
+      saveData(state.data);
+      renderCurrentPage();
+      showToast('已刪除該名員工');
+    };
+
+    // 登入表單處理
+    document.getElementById('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById('login-error');
+      const btn = document.getElementById('login-submit');
+      errBox.classList.add('hidden');
+      btn.disabled = true;
+      btn.querySelector('span').textContent = '驗證中...';
+      try {
+        const email = document.getElementById('login-email').value.trim();
+        const password = document.getElementById('login-password').value;
+        await signInWithEmailAndPassword(auth, email, password);
+      } catch (err) {
+        errBox.textContent = '登入失敗，請確認共用管理員 Email 與密碼是否正確。';
+        errBox.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.querySelector('span').textContent = '登入並同步雲端資料';
+        lucide.createIcons();
+      }
+    });
+
+    window.logoutFirebase = async () => {
+      if (unsubscribeDb) { unsubscribeDb(); unsubscribeDb = null; }
+      await signOut(auth);
+      showToast('已登出系統');
+    };
+
+    // 監聽登入狀態並啟動即時同步
+    onAuthStateChanged(auth, (user) => {
+      const gate = document.getElementById('auth-gate');
+      const shell = document.getElementById('app-shell');
+      if (!user) {
+        if (unsubscribeDb) { unsubscribeDb(); unsubscribeDb = null; }
+        shell.classList.add('hidden');
+        gate.classList.remove('hidden');
+        lucide.createIcons();
+        return;
+      }
+
+      gate.classList.add('hidden');
+      shell.classList.remove('hidden');
+      updateManagerDisplay();
+      navigateTo(state.currentPage || 'schedule');
+
+      const dbRef = ref(db, DB_PATH);
+      if (unsubscribeDb) unsubscribeDb();
+      unsubscribeDb = onValue(dbRef, async (snapshot) => {
+        isRemoteUpdating = true;
+        try {
+          if (snapshot.exists()) {
+            state.data = normalizeData(snapshot.val());
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(state.data));
+          } else {
+            const empty = getEmptyData();
+            state.data = empty;
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(empty));
+            await set(dbRef, empty);
+          }
+          updateManagerDisplay();
+          renderCurrentPage();
+          setSyncBadge('synced');
+        } catch (err) {
+          console.error('雲端同步例外:', err);
+          setSyncBadge('error');
+        } finally {
+          isRemoteUpdating = false;
+        }
+      }, (err) => {
+        console.error('監聽失敗:', err);
+        setSyncBadge('error');
+      });
+    });
+
+    lucide.createIcons();
+  </script>
+</body>
+</html>
