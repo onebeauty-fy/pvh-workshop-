@@ -159,6 +159,10 @@
             <i data-lucide="user-cog" class="w-5 h-5"></i>
             <span>人員管理</span>
           </button>
+          <button data-page="settings" onclick="navigateTo('settings')" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-[14px] font-medium text-textMuted hover:bg-cardHover hover:text-white transition-all border-l-[3px] border-transparent">
+            <i data-lucide="settings" class="w-5 h-5"></i>
+            <span>系統設定</span>
+          </button>
         </nav>
       </div>
 
@@ -182,7 +186,7 @@
           <div class="min-w-0">
             <div class="flex items-center gap-1.5">
               <span id="sync-dot" class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
-              <div id="sidebar-user-name" class="font-semibold text-sm text-white truncate">林奧哲</div>
+              <div id="sidebar-user-name" class="font-semibold text-sm text-white truncate">管理者 1</div>
             </div>
             <div id="sidebar-user-role" class="text-[11px] text-textMuted truncate pl-3.5">店長／主技師</div>
           </div>
@@ -208,12 +212,12 @@
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
-          <span id="sync-status-badge" class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-medium">
+          <span id="sync-status-badge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-medium">
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>雲端已同步
           </span>
           <button onclick="switchCurrentManager()" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-card border border-metal hover:border-accent transition-colors text-xs sm:text-sm font-medium text-textMain">
             <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-            <span id="topbar-user-name" class="truncate max-w-[130px] sm:max-w-none">管理者 1：林奧哲</span>
+            <span id="topbar-user-name" class="truncate max-w-[130px] sm:max-w-none">管理者：管理者 1</span>
             <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-accent"></i>
           </button>
         </div>
@@ -238,7 +242,7 @@
   </div>
 
   <!-- Toast 提示訊息 -->
-  <div id="toast" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[80] px-5 py-3 rounded-2xl bg-accent text-white text-sm font-semibold shadow-xl shadow-orange-900/40 opacity-0 pointer-events-none transition-all duration-300 flex items-center gap-2">
+  <div id="toast" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[80] max-w-[92vw] text-center px-5 py-3 rounded-2xl bg-accent text-white text-sm font-semibold shadow-xl shadow-orange-900/40 opacity-0 pointer-events-none transition-all duration-300 flex items-center gap-2">
     <i data-lucide="check-circle-2" class="w-4 h-4"></i>
     <span id="toast-msg">已儲存</span>
   </div>
@@ -256,6 +260,7 @@
       getDatabase,
       ref,
       set,
+      runTransaction,
       onValue
     } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js";
 
@@ -312,11 +317,151 @@
       return [];
     }
 
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    const COLLECTIONS = ['staff', 'customers', 'schedules', 'checkouts', 'journal', 'serviceCategories'];
+    const DEFAULT_SERVICE_CATEGORIES = [
+      { id: 'cat_oil', name: '機油保養', commissionType: 'labor', active: true },
+      { id: 'cat_transmission', name: '傳動整理', commissionType: 'labor', active: true },
+      { id: 'cat_brake_tire', name: '煞車/輪胎', commissionType: 'labor', active: true },
+      { id: 'cat_upgrade', name: '改裝升級', commissionType: 'parts', active: true },
+      { id: 'cat_exhaust', name: '排氣管/傳動', commissionType: 'labor', active: true },
+      { id: 'cat_repair', name: '一般維修', commissionType: 'labor', active: true },
+      { id: 'cat_rescue', name: '牽車/救援', commissionType: 'labor', active: true },
+      { id: 'cat_sell_bike', name: '售出機車', commissionType: 'parts', active: true },
+      { id: 'cat_sell_parts', name: '售出精品', commissionType: 'parts', active: true },
+    ];
+
+    function inferCommissionType(name) {
+      const found = DEFAULT_SERVICE_CATEGORIES.find(c => c.name === name);
+      if (found) return found.commissionType;
+      return /售出|精品|改裝|零件/.test(String(name || '')) ? 'parts' : 'labor';
+    }
+
+    function normalizeServiceCategories(rawList, tombstones = {}) {
+      const deleted = tombstones.serviceCategories || {};
+      const list = toArray(rawList)
+        .filter(c => c && c.name)
+        .map(c => ({
+          ...c,
+          id: c.id || `cat_${String(c.name).replace(/\s+/g, '_')}`,
+          name: String(c.name).trim(),
+          commissionType: ['labor', 'parts', 'none'].includes(c.commissionType) ? c.commissionType : inferCommissionType(c.name),
+          active: c.active !== false,
+        }))
+        .filter(c => !(deleted[c.id] && deleted[c.id] >= (c._updatedAt || 0)));
+      // 補上預設類別（含售出機車／售出精品），但使用者刪掉過的不要復活
+      DEFAULT_SERVICE_CATEGORIES.forEach(def => {
+        if (!list.some(c => c.id === def.id || c.name === def.name) && !deleted[def.id]) list.push({ ...def });
+      });
+      return list;
+    }
+
+    function getServiceCategories(includeInactive = false) {
+      const list = state.data.serviceCategories || [];
+      return includeInactive ? list : list.filter(c => c.active !== false);
+    }
+
+    function findServiceCategory(name) {
+      return (state.data.serviceCategories || []).find(c => c.name === name) || null;
+    }
+
+    function cleanValue(val) {
+      if (Array.isArray(val)) return val.map(cleanValue);
+      if (val && typeof val === 'object') {
+        const out = {};
+        Object.entries(val).forEach(([k, v]) => {
+          if (v === undefined || (typeof v === 'number' && Number.isNaN(v))) return;
+          out[k] = cleanValue(v);
+        });
+        return out;
+      }
+      return val;
+    }
+
+    function canonicalStringify(val) {
+      if (Array.isArray(val)) return '[' + val.map(canonicalStringify).join(',') + ']';
+      if (val && typeof val === 'object') {
+        return '{' + Object.keys(val).sort().map(k => JSON.stringify(k) + ':' + canonicalStringify(val[k])).join(',') + '}';
+      }
+      return JSON.stringify(val);
+    }
+
+    function normalizeTombstones(raw) {
+      const out = {};
+      COLLECTIONS.forEach(col => {
+        out[col] = {};
+        const src = raw && raw[col] && typeof raw[col] === 'object' ? raw[col] : {};
+        Object.entries(src).forEach(([id, ts]) => { if (Number(ts) > 0) out[col][id] = Number(ts); });
+      });
+      return out;
+    }
+
+    // 逐筆合併：兩台裝置同時用時，整包覆蓋會把對方的新資料蓋掉，這裡改成以 id 合併
+    function mergeData(remoteRaw, localRaw) {
+      const remote = normalizeData(remoteRaw);
+      const local = normalizeData(localRaw);
+      const tombstones = normalizeTombstones({});
+      COLLECTIONS.forEach(col => {
+        [remote.tombstones[col], local.tombstones[col]].forEach(src => {
+          Object.entries(src || {}).forEach(([id, ts]) => {
+            tombstones[col][id] = Math.max(tombstones[col][id] || 0, ts);
+          });
+        });
+      });
+      const merged = { currentManagerId: local.currentManagerId, tombstones };
+      COLLECTIONS.forEach(col => {
+        const byId = new Map();
+        [...remote[col], ...local[col]].forEach(rec => {
+          if (!rec || !rec.id) return;
+          const prev = byId.get(rec.id);
+          if (!prev || (rec._updatedAt || 0) >= (prev._updatedAt || 0)) byId.set(rec.id, rec);
+        });
+        merged[col] = [...byId.values()].filter(rec => {
+          const deletedAt = tombstones[col][rec.id] || 0;
+          return !(deletedAt && deletedAt >= (rec._updatedAt || 0));
+        });
+      });
+      merged.serviceCategories = normalizeServiceCategories(merged.serviceCategories, tombstones);
+      if (!merged.staff.some(s => s.id === merged.currentManagerId)) {
+        const mgr = merged.staff.find(s => s.isManager) || merged.staff[0];
+        merged.currentManagerId = mgr ? mgr.id : 'staff_1';
+      }
+      return cleanValue(merged);
+    }
+
+    // 跟上次雲端基準比對，自動標記改過的紀錄與刪除標記，合併時才分得出新舊
+    function stampChanges(next, base) {
+      if (!base) return next;
+      const now = Date.now();
+      let tick = 0;
+      COLLECTIONS.forEach(col => {
+        const baseById = new Map((base[col] || []).map(r => [r.id, r]));
+        const nextIds = new Set();
+        next[col].forEach(rec => {
+          nextIds.add(rec.id);
+          const prev = baseById.get(rec.id);
+          const strip = (r) => { const c = { ...r }; delete c._updatedAt; return canonicalStringify(c); };
+          if (!prev || strip(prev) !== strip(rec)) rec._updatedAt = now + (tick += 1);
+        });
+        (base[col] || []).forEach(rec => {
+          if (!nextIds.has(rec.id)) {
+            next.tombstones[col][rec.id] = Math.max(next.tombstones[col][rec.id] || 0, now + (tick += 1));
+          }
+        });
+      });
+      return next;
+    }
+
     function getDefaultStaff() {
+      // 預設人員只在全新安裝、雲端與本機都沒資料時出現，不放真實個資
       return [
-        { id: 'staff_1', name: '林奧哲', role: '店長／主技師', phone: '0912-345-678', baseSalary: 42000, laborCommissionRate: 20, partsCommissionRate: 8, hireDate: '2022-03-01', status: 'active', isManager: true },
-        { id: 'staff_2', name: '顏翊涵', role: '管理者／財務', phone: '0923-456-789', baseSalary: 38000, laborCommissionRate: 10, partsCommissionRate: 5, hireDate: '2022-03-01', status: 'active', isManager: true },
-        { id: 'staff_3', name: '陳柏豪', role: '技師', phone: '0958-112-339', baseSalary: 32000, laborCommissionRate: 15, partsCommissionRate: 5, hireDate: '2024-06-15', status: 'active', isManager: false }
+        { id: 'staff_1', name: '管理者 1', role: '店長／主技師', phone: '', baseSalary: 0, laborCommissionRate: 15, partsCommissionRate: 5, hireDate: '', status: 'active', isManager: true },
+        { id: 'staff_2', name: '管理者 2', role: '管理者／財務', phone: '', baseSalary: 0, laborCommissionRate: 10, partsCommissionRate: 5, hireDate: '', status: 'active', isManager: true }
       ];
     }
 
@@ -327,22 +472,29 @@
         customers: [],
         schedules: [],
         checkouts: [],
-        journal: []
+        journal: [],
+        serviceCategories: DEFAULT_SERVICE_CATEGORIES.map(c => ({ ...c })),
+        tombstones: normalizeTombstones({})
       };
     }
 
     function normalizeData(raw) {
       const empty = getEmptyData();
       if (!raw || typeof raw !== 'object') return empty;
-      const staffList = toArray(raw.staff);
-      return {
+      const tombstones = normalizeTombstones(raw.tombstones);
+      const staffList = toArray(raw.staff).filter(s => s && s.id
+        && !(tombstones.staff[s.id] && tombstones.staff[s.id] >= (s._updatedAt || 0)));
+      return cleanValue({
         currentManagerId: raw.currentManagerId || empty.currentManagerId,
-        staff: staffList.length ? staffList : empty.staff,
+        // 只有完全沒有人員資料時才放預設人員；刪到剩少數人不會把預設人員復活
+        staff: staffList.length ? staffList : (raw.staff === undefined ? empty.staff : []),
         customers: toArray(raw.customers),
         schedules: toArray(raw.schedules),
         checkouts: toArray(raw.checkouts),
-        journal: toArray(raw.journal)
-      };
+        journal: toArray(raw.journal),
+        serviceCategories: normalizeServiceCategories(raw.serviceCategories, tombstones),
+        tombstones
+      });
     }
 
     function loadLocalCache() {
@@ -359,37 +511,77 @@
       const dot = document.getElementById('sync-dot');
       if (!badge || !dot) return;
       if (mode === 'syncing') {
-        badge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-500/10 border border-orange-500/30 text-accent text-[11px] font-medium';
+        badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-500/10 border border-orange-500/30 text-accent text-[11px] font-medium';
         badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-accent animate-pulse"></span>同步中...';
         dot.className = 'w-2 h-2 rounded-full bg-accent animate-pulse shrink-0';
       } else if (mode === 'error') {
-        badge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px] font-medium';
-        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span>離線快取';
+        badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px] font-medium';
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span>同步失敗';
         dot.className = 'w-2 h-2 rounded-full bg-rose-400 shrink-0';
       } else {
-        badge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-medium';
+        badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-medium';
         badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>雲端已同步';
         dot.className = 'w-2 h-2 rounded-full bg-emerald-400 shrink-0';
       }
     }
 
+    let baselineData = null;   // 上次確認的雲端基準，用來標記改動與刪除
+    let pendingSaveData = null;
+    let saveInFlight = false;
+
+    async function flushSave() {
+      if (!pendingSaveData || saveInFlight || !auth.currentUser) return;
+      const payload = pendingSaveData;
+      pendingSaveData = null;
+      saveInFlight = true;
+      setSyncBadge('syncing');
+      try {
+        const result = await runTransaction(ref(db, DB_PATH), (current) => {
+          return mergeData(current || {}, payload);
+        });
+        const merged = normalizeData(result.snapshot.val() || payload);
+        baselineData = merged;
+        if (canonicalStringify(merged) !== canonicalStringify(normalizeData(state.data))) {
+          state.data = merged;
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch (_) {}
+          updateManagerDisplay();
+          const active = document.activeElement;
+          const appContent = document.getElementById('app-content');
+          const typing = active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)
+            && appContent && appContent.contains(active);
+          if (!typing) renderCurrentPage();
+        }
+        setSyncBadge('synced');
+      } catch (err) {
+        console.error('Firebase 寫入失敗:', err);
+        pendingSaveData = payload; // 留著待重試，本機快取也還在
+        setSyncBadge('error');
+        showToast('雲端同步失敗，資料已暫存本機，恢復連線會自動補同步');
+      } finally {
+        saveInFlight = false;
+        if (pendingSaveData && auth.currentUser) {
+          clearTimeout(saveDebounceTimer);
+          saveDebounceTimer = setTimeout(flushSave, 1500);
+        }
+      }
+    }
+
     function saveData(d) {
-      const normalized = normalizeData(d);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
-      if (!auth.currentUser || isRemoteUpdating) return;
+      const normalized = stampChanges(normalizeData(d), baselineData);
+      state.data = normalized;
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized)); } catch (_) {}
+      if (!auth.currentUser) { setSyncBadge('error'); return; }
+      pendingSaveData = normalized;
       setSyncBadge('syncing');
       clearTimeout(saveDebounceTimer);
-      saveDebounceTimer = setTimeout(async () => {
-        try {
-          await set(ref(db, DB_PATH), normalized);
-          setSyncBadge('synced');
-        } catch (err) {
-          console.error('Firebase 寫入失敗:', err);
-          setSyncBadge('error');
-          showToast('雲端同步失敗，已暫存於本機');
-        }
-      }, 220);
+      saveDebounceTimer = setTimeout(flushSave, 300);
     }
+
+    window.addEventListener('online', () => { if (pendingSaveData) flushSave(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && pendingSaveData) flushSave();
+    });
+    window.addEventListener('pagehide', () => { if (pendingSaveData) flushSave(); });
 
     let state = {
       data: loadLocalCache(),
@@ -407,7 +599,8 @@
       charts: {}
     };
 
-    const SCHEDULE_CATEGORIES = ['機油保養', '傳動整理', '煞車/輪胎', '改裝升級', '排氣管/傳動', '一般維修', '牽車/救援'];
+    baselineData = normalizeData(state.data);
+
     const PAYMENT_METHODS = ['現金', '轉帳', '刷卡', 'LINE Pay'];
     const EXPENSE_CATEGORIES = ['進貨零件', '店租水電', '工具耗材', '外送運費/雜支'];
     const INCOME_CATEGORIES = ['工資/結帳收入', '其他收入'];
@@ -479,24 +672,33 @@
       if (!mgr) return;
       document.getElementById('sidebar-user-name').textContent = mgr.name;
       document.getElementById('sidebar-user-role').textContent = mgr.role;
-      const label = mgr.id === 'staff_1' ? `管理者 1：${mgr.name}` : mgr.id === 'staff_2' ? `管理者 2：${mgr.name}` : mgr.name;
-      document.getElementById('topbar-user-name').textContent = label;
-      const b1 = document.getElementById('mgr-btn-1');
-      const b2 = document.getElementById('mgr-btn-2');
-      if (b1 && b2) {
-        b1.className = mgr.id === 'staff_1'
+      document.getElementById('topbar-user-name').textContent = `管理者：${mgr.name}`;
+      const managers = state.data.staff.filter(x => x.isManager && x.status !== 'inactive');
+      ['mgr-btn-1', 'mgr-btn-2'].forEach((btnId, i) => {
+        const btn = document.getElementById(btnId);
+        if (!btn) return;
+        const target = managers[i];
+        btn.classList.toggle('hidden', !target);
+        if (!target) return;
+        btn.textContent = target.name;
+        btn.onclick = () => setManager(target.id);
+        btn.className = mgr.id === target.id
           ? 'px-2 py-1.5 rounded-lg text-xs font-semibold border border-accent bg-accent/15 text-accent transition-all truncate'
           : 'px-2 py-1.5 rounded-lg text-xs font-medium border border-metal bg-base text-textMuted hover:text-white transition-all truncate';
-        b2.className = mgr.id === 'staff_2'
-          ? 'px-2 py-1.5 rounded-lg text-xs font-semibold border border-accent bg-accent/15 text-accent transition-all truncate'
-          : 'px-2 py-1.5 rounded-lg text-xs font-medium border border-metal bg-base text-textMuted hover:text-white transition-all truncate';
-      }
+      });
     }
 
     function getActiveStaff() { return state.data.staff.filter(s => s.status !== 'inactive'); }
     function getStaffNames(staffIds) {
       if (!staffIds || staffIds.length === 0) return '未指定';
-      return staffIds.map(id => (state.data.staff.find(x => x.id === id) || { name: '已離職/刪除' }).name).join('、');
+      return staffIds.map(id => escapeHtml((state.data.staff.find(x => x.id === id) || { name: '已離職/刪除' }).name)).join('、');
+    }
+
+    function categoryOptions(selectedName = '') {
+      const list = getServiceCategories(false);
+      const names = list.map(c => c.name);
+      if (selectedName && !names.includes(selectedName)) names.unshift(selectedName);
+      return names.map(name => `<option value="${escapeHtml(name)}" ${selectedName === name ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('');
     }
 
     const PAGE_TITLES = {
@@ -506,7 +708,8 @@
       journal: '日記帳',
       payroll: '業績薪酬',
       reports: '營運報表',
-      staff: '人員管理（新增員工／抽成設定）'
+      staff: '人員管理（新增員工／抽成設定）',
+      settings: '系統設定（服務類別／備份）'
     };
 
     window.navigateTo = (page) => {
@@ -539,6 +742,7 @@
         case 'payroll': renderPayrollPage(container); break;
         case 'reports': renderReportsPage(container); break;
         case 'staff': renderStaffPage(container); break;
+        case 'settings': renderSettingsPage(container); break;
       }
       lucide.createIcons();
     }
@@ -582,16 +786,16 @@
             <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
               <div class="flex gap-4 min-w-0">
                 <div class="shrink-0 w-16 h-16 rounded-2xl bg-base border border-metal flex flex-col items-center justify-center">
-                  <span class="text-base font-bold text-accent leading-none">${sch.time || '--:--'}</span>
+                  <span class="text-base font-bold text-accent leading-none">${escapeHtml(sch.time || '--:--')}</span>
                   <span class="text-[10px] text-textMuted mt-1">預約時間</span>
                 </div>
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-2 mb-1">
-                    <span class="px-2.5 py-0.5 rounded-md bg-base border border-metal text-xs font-medium text-textMain">${sch.category}</span>
+                    <span class="px-2.5 py-0.5 rounded-md bg-base border border-metal text-xs font-medium text-textMain">${escapeHtml(sch.category)}</span>
                     ${statusBadge(sch.status)}
                   </div>
-                  <h3 class="font-bold text-base text-white">${sch.customer}<span class="text-xs font-semibold text-accent ml-1.5">${sch.plate || ''}</span><span class="text-xs font-normal text-textMuted ml-1">${sch.bikeModel || ''}</span></h3>
-                  <p class="text-sm text-textMuted mt-1">${sch.item}</p>
+                  <h3 class="font-bold text-base text-white">${escapeHtml(sch.customer)}<span class="text-xs font-semibold text-accent ml-1.5">${escapeHtml(sch.plate || '')}</span><span class="text-xs font-normal text-textMuted ml-1">${escapeHtml(sch.bikeModel || '')}</span></h3>
+                  <p class="text-sm text-textMuted mt-1">${escapeHtml(sch.item)}</p>
                   <div class="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2.5 text-xs text-textMuted">
                     <span class="inline-flex items-center gap-1"><i data-lucide="wrench" class="w-3.5 h-3.5 text-accent"></i>技師：${getStaffNames(sch.staffIds)}</span>
                     <span class="inline-flex items-center gap-1"><i data-lucide="coins" class="w-3.5 h-3.5 text-accent"></i>預估：<strong class="text-white">${formatMoney(sch.estimatedAmount)}</strong></span>
@@ -599,10 +803,10 @@
                 </div>
               </div>
               <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-3 sm:pt-0 border-t sm:border-t-0 border-metal/60 shrink-0">
-                <button onclick="cycleScheduleStatus('${sch.id}')" class="px-3 py-2 rounded-xl bg-base hover:bg-cardHover border border-metal text-xs font-medium text-textMain">切換狀態</button>
-                <button onclick="goToCheckoutFromSchedule('${sch.id}')" class="px-3 py-2 rounded-xl bg-accent hover:bg-accentDark text-white text-xs font-medium inline-flex items-center gap-1"><i data-lucide="credit-card" class="w-3.5 h-3.5"></i>結帳</button>
-                <button onclick="openScheduleModal('${sch.id}')" class="p-2 rounded-xl bg-base hover:bg-cardHover border border-metal text-textMuted hover:text-white"><i data-lucide="pencil" class="w-4 h-4"></i></button>
-                <button onclick="deleteSchedule('${sch.id}')" class="p-2 rounded-xl bg-base hover:bg-rose-500/15 border border-metal text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                <button onclick="cycleScheduleStatus(decodeURIComponent('${encodeURIComponent(sch.id)}'))\" class="px-3 py-2 rounded-xl bg-base hover:bg-cardHover border border-metal text-xs font-medium text-textMain">切換狀態</button>
+                <button onclick="goToCheckoutFromSchedule(decodeURIComponent('${encodeURIComponent(sch.id)}'))\" class="px-3 py-2 rounded-xl bg-accent hover:bg-accentDark text-white text-xs font-medium inline-flex items-center gap-1"><i data-lucide="credit-card" class="w-3.5 h-3.5"></i>結帳</button>
+                <button onclick="openScheduleModal(decodeURIComponent('${encodeURIComponent(sch.id)}'))\" class="p-2 rounded-xl bg-base hover:bg-cardHover border border-metal text-textMuted hover:text-white"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                <button onclick="deleteSchedule(decodeURIComponent('${encodeURIComponent(sch.id)}'))\" class="p-2 rounded-xl bg-base hover:bg-rose-500/15 border border-metal text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
               </div>
             </div>
           </div>`).join('')}</div>`}
@@ -621,6 +825,8 @@
     };
 
     window.deleteSchedule = (id) => {
+      const target = state.data.schedules.find(s => s.id === id);
+      if (target && !confirm(`確定刪除 ${target.date} ${target.customer} 的預約工單嗎？`)) return;
       state.data.schedules = state.data.schedules.filter(s => s.id !== id);
       saveData(state.data);
       renderCurrentPage();
@@ -631,7 +837,7 @@
       const existing = editId ? state.data.schedules.find(s => s.id === editId) : null;
       const staffChecks = getActiveStaff().map(s => {
         const checked = existing ? (existing.staffIds || []).includes(s.id) : s.id === state.data.currentManagerId;
-        return `<label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-base border border-metal cursor-pointer text-sm text-textMain hover:border-accent/60"><input type="checkbox" name="staffIds" value="${s.id}" ${checked ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" /><span>${s.name}</span></label>`;
+        return `<label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-base border border-metal cursor-pointer text-sm text-textMain hover:border-accent/60"><input type="checkbox" name="staffIds" value="${escapeHtml(s.id)}" ${checked ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" /><span>${escapeHtml(s.name)}</span></label>`;
       }).join('');
       const html = `
         <form id="schedule-form" class="space-y-4">
@@ -640,7 +846,7 @@
             <div><label class="block text-xs font-medium text-textMuted mb-1.5">預約時間</label><input name="time" type="time" required value="${existing ? existing.time : '10:00'}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           </div>
           <div class="grid grid-cols-2 gap-3">
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務類別</label><select name="category" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${SCHEDULE_CATEGORIES.map(c => `<option value="${c}" ${existing && existing.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務類別</label><select name="category" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${categoryOptions(existing ? existing.category : '')}</select></div>
             <div><label class="block text-xs font-medium text-textMuted mb-1.5">狀態</label><select name="status" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">
               <option value="pending" ${!existing || existing.status === 'pending' ? 'selected' : ''}>待處理</option>
               <option value="in_progress" ${existing && existing.status === 'in_progress' ? 'selected' : ''}>施工中</option>
@@ -649,12 +855,12 @@
             </select></div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車主姓名</label><input name="customer" type="text" required value="${existing ? existing.customer : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車牌</label><input name="plate" type="text" value="${existing ? (existing.plate || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm uppercase" /></div>
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車款</label><input name="bikeModel" type="text" value="${existing ? (existing.bikeModel || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車主姓名</label><input name="customer" type="text" required value="${existing ? escapeHtml(existing.customer) : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車牌</label><input name="plate" type="text" value="${existing ? escapeHtml(existing.plate || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm uppercase" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車款</label><input name="bikeModel" type="text" value="${existing ? escapeHtml(existing.bikeModel || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           </div>
-          <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務項目</label><textarea name="item" rows="2" required class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${existing ? existing.item : ''}</textarea></div>
-          <div><label class="block text-xs font-medium text-textMuted mb-1.5">預估金額 (NT$)</label><input name="estimatedAmount" type="number" min="0" value="${existing ? existing.estimatedAmount : 0}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務項目</label><textarea name="item" rows="2" required class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${existing ? escapeHtml(existing.item) : ''}</textarea></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">預估金額 (NT$)</label><input name="estimatedAmount" type="number" min="0" value="${existing ? escapeHtml(existing.estimatedAmount) : 0}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           <div><label class="block text-xs font-medium text-textMuted mb-1.5">指派技師</label><div class="flex flex-wrap gap-2">${staffChecks}</div></div>
           <div class="pt-2 flex justify-end gap-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button>
@@ -694,13 +900,13 @@
     function renderCheckoutPage(container) {
       const search = state.checkoutSearch.trim().toLowerCase();
       const filtered = state.data.checkouts
-        .filter(c => c.date.startsWith(state.checkoutMonth))
-        .filter(c => !search || (c.orderNo + c.customer + (c.plate || '') + c.item + c.paymentMethod).toLowerCase().includes(search))
-        .sort((a, b) => b.date.localeCompare(a.date));
+        .filter(c => String(c.date || '').startsWith(state.checkoutMonth))
+        .filter(c => !search || ([c.orderNo, c.customer, c.plate, c.item, c.paymentMethod, c.category].filter(Boolean).join(' ')).toLowerCase().includes(search))
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
       const totalRevenue = filtered.reduce((acc, c) => acc + (Number(c.amount) || 0), 0);
       container.innerHTML = `
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-          <div><h1 class="text-2xl font-bold text-white">結帳管理</h1><p class="text-sm text-textMuted mt-1">支援拆分「工資」與「零件/改裝品」金額，自動計算薪酬並寫入日記帳</p></div>
+          <div><h1 class="text-2xl font-bold text-white">結帳管理</h1><p class="text-sm text-textMuted mt-1">依服務類別抽成（總金額 × 類別抽成率），自動計算薪酬並寫入日記帳</p></div>
           <button onclick="openCheckoutModal()" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-accent hover:bg-accentDark text-white font-semibold text-sm shadow-lg shadow-orange-900/30 transition-all"><i data-lucide="plus" class="w-4 h-4"></i>建立結帳單</button>
         </div>
         <div class="bg-card border border-metal rounded-3xl p-4 mb-6 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -710,13 +916,13 @@
             <button onclick="state.checkoutMonth=shiftMonth(state.checkoutMonth,1);renderCurrentPage()" class="p-2 rounded-xl bg-base border border-metal hover:border-accent text-textMain"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
           </div>
           <div class="flex flex-col sm:flex-row sm:items-center gap-3 flex-1 md:max-w-md">
-            <div class="relative flex-1"><i data-lucide="search" class="w-4 h-4 text-textMuted absolute left-3.5 top-1/2 -translate-y-1/2"></i><input type="text" placeholder="搜尋單號、車主、車牌、項目..." value="${state.checkoutSearch}" oninput="state.checkoutSearch=this.value;renderCheckoutTableOnly()" class="w-full pl-9 pr-3 py-2 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div class="relative flex-1"><i data-lucide="search" class="w-4 h-4 text-textMuted absolute left-3.5 top-1/2 -translate-y-1/2"></i><input type="text" placeholder="搜尋單號、車主、車牌、項目..." value="${escapeHtml(state.checkoutSearch)}" oninput="state.checkoutSearch=this.value;renderCheckoutTableOnly()" class="w-full pl-9 pr-3 py-2 rounded-xl bg-base border border-metal text-white text-sm" /></div>
             <div class="text-sm text-textMuted whitespace-nowrap">合計：<strong id="checkout-sum" class="text-accent text-base">${formatMoney(totalRevenue)}</strong></div>
           </div>
         </div>
         <div class="bg-card border border-metal rounded-3xl overflow-hidden"><div class="overflow-x-auto"><table class="w-full text-left border-collapse min-w-[760px]">
           <thead><tr class="bg-surface border-b border-metal text-xs font-semibold text-textMuted">
-            <th class="py-3.5 px-4">日期 / 單號</th><th class="py-3.5 px-4">車主 / 車牌</th><th class="py-3.5 px-4">服務項目</th><th class="py-3.5 px-4 text-right">工資 / 零件</th><th class="py-3.5 px-4">付款方式</th><th class="py-3.5 px-4">指派技師</th><th class="py-3.5 px-4 text-right">總金額</th><th class="py-3.5 px-4 text-center">操作</th>
+            <th class="py-3.5 px-4">日期 / 單號</th><th class="py-3.5 px-4">車主 / 車牌</th><th class="py-3.5 px-4">服務項目</th><th class="py-3.5 px-4">服務類別</th><th class="py-3.5 px-4">付款方式</th><th class="py-3.5 px-4">指派技師</th><th class="py-3.5 px-4 text-right">總金額</th><th class="py-3.5 px-4 text-center">操作</th>
           </tr></thead>
           <tbody id="checkout-tbody" class="divide-y divide-metal/60 text-sm">${buildCheckoutRows(filtered)}</tbody>
         </table></div></div>`;
@@ -726,20 +932,20 @@
       if (filtered.length === 0) return `<tr><td colspan="8" class="py-12 text-center text-textMuted">尚無符合條件的結帳紀錄</td></tr>`;
       return filtered.map(c => `
         <tr class="hover:bg-cardHover/60 transition-colors">
-          <td class="py-3.5 px-4 whitespace-nowrap"><div class="font-medium text-white">${c.date}</div><div class="text-xs text-textMuted">${c.orderNo}</div></td>
-          <td class="py-3.5 px-4"><div class="font-medium text-white">${c.customer}</div><div class="text-xs text-textMuted">${c.plate || ''} ${c.bikeModel || ''}</div></td>
-          <td class="py-3.5 px-4 max-w-[200px] text-textMain">${c.item}</td>
-          <td class="py-3.5 px-4 text-right whitespace-nowrap text-xs"><div class="text-emerald-400">工 ${formatMoney(c.laborAmount)}</div><div class="text-sky-400">料 ${formatMoney(c.partsAmount)}</div></td>
-          <td class="py-3.5 px-4 whitespace-nowrap"><span class="px-2.5 py-1 rounded-full text-xs font-medium bg-base border border-metal text-textMain">${c.paymentMethod}</span></td>
+          <td class="py-3.5 px-4 whitespace-nowrap"><div class="font-medium text-white">${escapeHtml(c.date)}</div><div class="text-xs text-textMuted">${escapeHtml(c.orderNo)}</div></td>
+          <td class="py-3.5 px-4"><div class="font-medium text-white">${escapeHtml(c.customer)}</div><div class="text-xs text-textMuted">${c.plate || ''} ${c.bikeModel || ''}</div></td>
+          <td class="py-3.5 px-4 max-w-[200px] text-textMain">${escapeHtml(c.item)}</td>
+          <td class="py-3.5 px-4 whitespace-nowrap"><span class="px-2.5 py-1 rounded-full text-xs font-medium bg-base border border-metal text-textMain">${escapeHtml(c.category || '未分類')}</span></td>
+          <td class="py-3.5 px-4 whitespace-nowrap"><span class="px-2.5 py-1 rounded-full text-xs font-medium bg-base border border-metal text-textMain">${escapeHtml(c.paymentMethod)}</span></td>
           <td class="py-3.5 px-4 whitespace-nowrap text-textMain">${getStaffNames(c.staffIds)}</td>
           <td class="py-3.5 px-4 text-right font-bold text-accent whitespace-nowrap">${formatMoney(c.amount)}</td>
-          <td class="py-3.5 px-4 text-center"><button onclick="deleteCheckout('${c.id}')" class="p-2 rounded-xl hover:bg-rose-500/15 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
+          <td class="py-3.5 px-4 text-center"><button onclick="deleteCheckout(decodeURIComponent('${encodeURIComponent(c.id)}'))\" class="p-2 rounded-xl hover:bg-rose-500/15 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
         </tr>`).join('');
     }
 
     window.renderCheckoutTableOnly = () => {
       const search = state.checkoutSearch.trim().toLowerCase();
-      const filtered = state.data.checkouts.filter(c => c.date.startsWith(state.checkoutMonth)).filter(c => !search || (c.orderNo + c.customer + (c.plate || '') + c.item + c.paymentMethod).toLowerCase().includes(search)).sort((a, b) => b.date.localeCompare(a.date));
+      const filtered = state.data.checkouts.filter(c => String(c.date || '').startsWith(state.checkoutMonth)).filter(c => !search || ([c.orderNo, c.customer, c.plate, c.item, c.paymentMethod, c.category].filter(Boolean).join(' ')).toLowerCase().includes(search)).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
       document.getElementById('checkout-tbody').innerHTML = buildCheckoutRows(filtered);
       document.getElementById('checkout-sum').textContent = formatMoney(filtered.reduce((a, b) => a + (Number(b.amount) || 0), 0));
       lucide.createIcons();
@@ -747,10 +953,13 @@
 
     window.openCheckoutModal = (prefillSchedule = null) => {
       const today = getTodayStr();
-      const defaultOrderNo = `PVH-${today.replace(/-/g, '')}-${String(state.data.checkouts.length + 1).padStart(2, '0')}`;
+      let defaultOrderNo = '';
+      do {
+        defaultOrderNo = `PVH-${today.replace(/-/g, '')}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+      } while (state.data.checkouts.some(c => c.orderNo === defaultOrderNo));
       const staffChecks = getActiveStaff().map(s => {
         const checked = prefillSchedule ? (prefillSchedule.staffIds || []).includes(s.id) : s.id === state.data.currentManagerId;
-        return `<label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-base border border-metal cursor-pointer text-sm text-textMain hover:border-accent/60"><input type="checkbox" name="staffIds" value="${s.id}" ${checked ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" /><span>${s.name}</span></label>`;
+        return `<label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-base border border-metal cursor-pointer text-sm text-textMain hover:border-accent/60"><input type="checkbox" name="staffIds" value="${escapeHtml(s.id)}" ${checked ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" /><span>${escapeHtml(s.name)}</span></label>`;
       }).join('');
       const html = `
         <form id="checkout-form" class="space-y-4">
@@ -763,12 +972,13 @@
             <div><label class="block text-xs font-medium text-textMuted mb-1.5">車牌</label><input name="plate" type="text" value="${prefillSchedule ? (prefillSchedule.plate || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm uppercase" /></div>
             <div><label class="block text-xs font-medium text-textMuted mb-1.5">車款</label><input name="bikeModel" type="text" value="${prefillSchedule ? (prefillSchedule.bikeModel || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           </div>
-          <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務項目明細</label><input name="item" type="text" required value="${prefillSchedule ? prefillSchedule.item : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務項目明細</label><input name="item" type="text" required value="${prefillSchedule ? escapeHtml(prefillSchedule.item) : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           <div class="grid grid-cols-2 gap-3">
-            <div><label class="block text-xs font-medium text-emerald-400 mb-1.5">工資金額 (NT$)</label><input name="laborAmount" type="number" min="0" value="${prefillSchedule ? Math.round((prefillSchedule.estimatedAmount || 0) * 0.4) : 1000}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm font-bold" /></div>
-            <div><label class="block text-xs font-medium text-sky-400 mb-1.5">零件／改裝品金額 (NT$)</label><input name="partsAmount" type="number" min="0" value="${prefillSchedule ? Math.round((prefillSchedule.estimatedAmount || 0) * 0.6) : 0}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm font-bold" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務類別（決定抽成率）</label><select name="category" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${categoryOptions(prefillSchedule ? prefillSchedule.category : '')}</select></div>
+            <div><label class="block text-xs font-medium text-accent mb-1.5">總金額 (NT$)</label><input name="amount" type="number" min="1" required value="${prefillSchedule ? (prefillSchedule.estimatedAmount || 0) : ''}" placeholder="整單總金額" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm font-bold" /></div>
           </div>
-          <div><label class="block text-xs font-medium text-textMuted mb-1.5">付款方式</label><select name="paymentMethod" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${PAYMENT_METHODS.map(p => `<option value="${p}">${p}</option>`).join('')}</select></div>
+          <p class="text-[11px] text-textMuted">抽成 = 總金額 × 該類別的抽成率（工資率或零件率，在系統設定調整類別歸類）。</p>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">付款方式</label><select name="paymentMethod" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${PAYMENT_METHODS.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('')}</select></div>
           <div><label class="block text-xs font-medium text-textMuted mb-1.5">指定技師</label><div class="flex flex-wrap gap-2">${staffChecks}</div></div>
           <div class="pt-2 flex justify-end gap-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button>
@@ -779,15 +989,21 @@
       document.getElementById('checkout-form').onsubmit = (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        const laborAmount = Number(fd.get('laborAmount')) || 0;
-        const partsAmount = Number(fd.get('partsAmount')) || 0;
-        const total = laborAmount + partsAmount;
+        const total = Number(fd.get('amount')) || 0;
+        if (total <= 0) { showToast('請填寫大於 0 的總金額'); return; }
+        const categoryName = fd.get('category');
+        const categoryDef = findServiceCategory(categoryName);
+        const commissionType = categoryDef ? categoryDef.commissionType : inferCommissionType(categoryName);
+        const laborAmount = commissionType === 'labor' ? total : 0;
+        const partsAmount = commissionType === 'parts' ? total : 0;
         const staffIds = fd.getAll('staffIds');
         const mgr = getCurrentManager();
         const chk = {
           id: generateId('chk'), orderNo: fd.get('orderNo').trim(), date: fd.get('date'),
           customer: fd.get('customer').trim(), plate: fd.get('plate').trim().toUpperCase(),
           bikeModel: fd.get('bikeModel').trim(), item: fd.get('item').trim(),
+          category: categoryName, commissionType,
+          scheduleId: prefillSchedule ? prefillSchedule.id : null,
           laborAmount, partsAmount, amount: total, paymentMethod: fd.get('paymentMethod'),
           staffIds: staffIds.length ? staffIds : [state.data.currentManagerId]
         };
@@ -808,7 +1024,19 @@
       };
     };
 
-    window.deleteCheckout = (id) => {
+    window.deleteCheckout = (id, skipConfirm = false) => {
+      const chk = state.data.checkouts.find(c => c.id === id);
+      if (!chk) return;
+      if (!skipConfirm && !confirm(`確定刪除結帳單 ${chk.orderNo}（${formatMoney(chk.amount)}）？對應日記帳也會一起刪除。`)) return;
+      const cust = state.data.customers.find(c => c.name === chk.customer || (c.plate && chk.plate && c.plate === chk.plate));
+      if (cust) {
+        cust.totalSpent = Math.max(0, (Number(cust.totalSpent) || 0) - (Number(chk.amount) || 0));
+        cust.visitCount = Math.max(0, (Number(cust.visitCount) || 0) - 1);
+      }
+      if (chk.scheduleId) {
+        const sch = state.data.schedules.find(x => x.id === chk.scheduleId);
+        if (sch && sch.status === 'completed') sch.status = 'in_progress';
+      }
       state.data.checkouts = state.data.checkouts.filter(c => c.id !== id);
       state.data.journal = state.data.journal.filter(j => j.refId !== id);
       saveData(state.data);
@@ -819,14 +1047,14 @@
     // 模組 3：客戶資料管理
     function renderCustomersPage(container) {
       const q = state.customerSearch.trim().toLowerCase();
-      const filtered = state.data.customers.filter(c => !q || (c.name + c.phone + c.bikeModel + c.plate + (c.notes || '')).toLowerCase().includes(q));
+      const filtered = state.data.customers.filter(c => !q || ([c.name, c.phone, c.bikeModel, c.plate, c.notes].filter(Boolean).join(' ')).toLowerCase().includes(q));
       container.innerHTML = `
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div><h1 class="text-2xl font-bold text-white">客戶資料管理</h1><p class="text-sm text-textMuted mt-1">支援姓名、電話、車款或車牌即時搜尋，點選卡片可檢視歷史紀錄</p></div>
           <button onclick="openCustomerModal()" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-accent hover:bg-accentDark text-white font-semibold text-sm shadow-lg shadow-orange-900/30 transition-all"><i data-lucide="user-plus" class="w-4 h-4"></i>新增車主資料</button>
         </div>
         <div class="bg-card border border-metal rounded-3xl p-4 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div class="relative flex-1 max-w-md"><i data-lucide="search" class="w-4 h-4 text-textMuted absolute left-3.5 top-1/2 -translate-y-1/2"></i><input type="text" placeholder="搜尋姓名、電話、車款或車牌號碼..." value="${state.customerSearch}" oninput="state.customerSearch=this.value;renderCustomerGridOnly()" class="w-full pl-9 pr-3 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div class="relative flex-1 max-w-md"><i data-lucide="search" class="w-4 h-4 text-textMuted absolute left-3.5 top-1/2 -translate-y-1/2"></i><input type="text" placeholder="搜尋姓名、電話、車款或車牌號碼..." value="${escapeHtml(state.customerSearch)}" oninput="state.customerSearch=this.value;renderCustomerGridOnly()" class="w-full pl-9 pr-3 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           <div class="text-sm text-textMuted">共建檔 <strong id="customer-count" class="text-white">${filtered.length}</strong> 位車主</div>
         </div>
         <div id="customer-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">${buildCustomerCards(filtered)}</div>`;
@@ -835,17 +1063,17 @@
     function buildCustomerCards(list) {
       if (list.length === 0) return `<div class="col-span-full bg-card border border-dashed border-metal rounded-3xl p-12 text-center text-textMuted">尚無車主資料，點擊右上角「新增車主資料」開始建檔</div>`;
       return list.map(c => `
-        <div onclick="openCustomerDetailModal('${c.id}')" class="bg-card border border-metal hover:border-accent/60 rounded-3xl p-5 cursor-pointer transition-all flex flex-col justify-between group">
+        <div onclick="openCustomerDetailModal(decodeURIComponent('${encodeURIComponent(c.id)}'))\" class="bg-card border border-metal hover:border-accent/60 rounded-3xl p-5 cursor-pointer transition-all flex flex-col justify-between group">
           <div>
             <div class="flex items-start justify-between gap-3 mb-3">
               <div class="flex items-center gap-3 min-w-0">
-                <div class="w-11 h-11 rounded-2xl bg-base border border-metal group-hover:border-accent/50 text-accent flex items-center justify-center font-bold text-base shrink-0">${c.name.slice(0, 1)}</div>
-                <div class="min-w-0"><h3 class="font-bold text-base text-white truncate">${c.name}</h3><div class="text-xs text-textMuted">${c.phone}</div></div>
+                <div class="w-11 h-11 rounded-2xl bg-base border border-metal group-hover:border-accent/50 text-accent flex items-center justify-center font-bold text-base shrink-0">${escapeHtml(String(c.name || "?").slice(0, 1))}</div>
+                <div class="min-w-0"><h3 class="font-bold text-base text-white truncate">${escapeHtml(c.name)}</h3><div class="text-xs text-textMuted">${escapeHtml(c.phone)}</div></div>
               </div>
-              <span class="px-2.5 py-1 rounded-lg bg-base border border-metal text-xs font-bold tracking-wider text-accent shrink-0">${c.plate}</span>
+              <span class="px-2.5 py-1 rounded-lg bg-base border border-metal text-xs font-bold tracking-wider text-accent shrink-0">${escapeHtml(c.plate)}</span>
             </div>
-            <div class="text-sm text-textMain flex items-center gap-1.5 mb-2"><i data-lucide="bike" class="w-4 h-4 text-textMuted shrink-0"></i><span class="truncate">${c.bikeModel}</span></div>
-            <p class="text-xs text-textMuted line-clamp-2 min-h-[32px]">${c.notes || '尚無維修/改裝偏好備註'}</p>
+            <div class="text-sm text-textMain flex items-center gap-1.5 mb-2"><i data-lucide="bike" class="w-4 h-4 text-textMuted shrink-0"></i><span class="truncate">${escapeHtml(c.bikeModel)}</span></div>
+            <p class="text-xs text-textMuted line-clamp-2 min-h-[32px]">${escapeHtml(c.notes || '尚無維修/改裝偏好備註')}</p>
           </div>
           <div class="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-metal/70">
             <div><div class="text-[11px] text-textMuted">累積消費</div><div class="font-bold text-sm text-white">${formatMoney(c.totalSpent)}</div></div>
@@ -856,7 +1084,7 @@
 
     window.renderCustomerGridOnly = () => {
       const q = state.customerSearch.trim().toLowerCase();
-      const filtered = state.data.customers.filter(c => !q || (c.name + c.phone + c.bikeModel + c.plate + (c.notes || '')).toLowerCase().includes(q));
+      const filtered = state.data.customers.filter(c => !q || ([c.name, c.phone, c.bikeModel, c.plate, c.notes].filter(Boolean).join(' ')).toLowerCase().includes(q));
       document.getElementById('customer-grid').innerHTML = buildCustomerCards(filtered);
       document.getElementById('customer-count').textContent = filtered.length;
       lucide.createIcons();
@@ -865,24 +1093,24 @@
     window.openCustomerDetailModal = (custId) => {
       const c = state.data.customers.find(x => x.id === custId);
       if (!c) return;
-      const history = state.data.checkouts.filter(k => k.customer === c.name || (c.plate && k.plate === c.plate)).sort((a, b) => b.date.localeCompare(a.date));
+      const history = state.data.checkouts.filter(k => k.customer === c.name || (c.plate && k.plate === c.plate)).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
       const html = `
         <div class="space-y-5">
           <div class="flex items-start justify-between gap-3">
-            <div><div class="flex items-center gap-2"><h4 class="text-xl font-bold text-white">${c.name}</h4><span class="px-2.5 py-0.5 rounded-lg bg-base border border-metal text-xs font-bold text-accent">${c.plate}</span></div><div class="text-sm text-textMuted mt-1">${c.phone} ｜ ${c.bikeModel}</div></div>
+            <div><div class="flex items-center gap-2"><h4 class="text-xl font-bold text-white">${escapeHtml(c.name)}</h4><span class="px-2.5 py-0.5 rounded-lg bg-base border border-metal text-xs font-bold text-accent">${escapeHtml(c.plate)}</span></div><div class="text-sm text-textMuted mt-1">${escapeHtml(c.phone)} ｜ ${escapeHtml(c.bikeModel)}</div></div>
             <div class="flex items-center gap-1.5">
-              <button onclick="closeModal();openCustomerModal('${c.id}')" class="p-2 rounded-xl bg-base border border-metal hover:border-accent text-textMuted hover:text-white"><i data-lucide="pencil" class="w-4 h-4"></i></button>
-              <button onclick="deleteCustomer('${c.id}')" class="p-2 rounded-xl bg-base border border-metal hover:border-rose-500 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+              <button onclick="closeModal();openCustomerModal(decodeURIComponent('${encodeURIComponent(c.id)}'))\" class="p-2 rounded-xl bg-base border border-metal hover:border-accent text-textMuted hover:text-white"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+              <button onclick="deleteCustomer(decodeURIComponent('${encodeURIComponent(c.id)}'))\" class="p-2 rounded-xl bg-base border border-metal hover:border-rose-500 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
             </div>
           </div>
           <div class="grid grid-cols-2 gap-3">
             <div class="p-3.5 rounded-2xl bg-base border border-metal"><div class="text-xs text-textMuted">累積消費金額</div><div class="text-xl font-bold text-accent mt-0.5">${formatMoney(c.totalSpent)}</div></div>
             <div class="p-3.5 rounded-2xl bg-base border border-metal"><div class="text-xs text-textMuted">來店次數</div><div class="text-xl font-bold text-white mt-0.5">${c.visitCount} 次</div></div>
           </div>
-          <div class="p-4 rounded-2xl bg-base border border-metal"><div class="text-xs font-semibold text-accent mb-1">維修／改裝偏好備註</div><div class="text-sm text-textMain">${c.notes || '尚無備註紀錄'}</div></div>
+          <div class="p-4 rounded-2xl bg-base border border-metal"><div class="text-xs font-semibold text-accent mb-1">維修／改裝偏好備註</div><div class="text-sm text-textMain">${escapeHtml(c.notes || '尚無備註紀錄')}</div></div>
           <div>
             <div class="text-xs font-semibold text-textMuted mb-2.5">歷史消費與保養紀錄 (${history.length})</div>
-            ${history.length === 0 ? `<div class="p-5 rounded-2xl bg-base border border-dashed border-metal text-center text-xs text-textMuted">尚無歷史紀錄</div>` : `<div class="space-y-2">${history.map(h => `<div class="p-3 rounded-2xl bg-base border border-metal flex items-center justify-between gap-3"><div class="min-w-0"><div class="text-xs text-textMuted">${h.date} • ${h.paymentMethod}</div><div class="text-sm text-white truncate mt-0.5">${h.item}</div></div><div class="font-bold text-sm text-accent shrink-0">${formatMoney(h.amount)}</div></div>`).join('')}</div>`}
+            ${history.length === 0 ? `<div class="p-5 rounded-2xl bg-base border border-dashed border-metal text-center text-xs text-textMuted">尚無歷史紀錄</div>` : `<div class="space-y-2">${history.map(h => `<div class="p-3 rounded-2xl bg-base border border-metal flex items-center justify-between gap-3"><div class="min-w-0"><div class="text-xs text-textMuted">${escapeHtml(h.date)} • ${escapeHtml(h.paymentMethod)}</div><div class="text-sm text-white truncate mt-0.5">${escapeHtml(h.item)}</div></div><div class="font-bold text-sm text-accent shrink-0">${formatMoney(h.amount)}</div></div>`).join('')}</div>`}
           </div>
         </div>`;
       openModal('車主詳細資料', html, 'max-w-xl');
@@ -893,18 +1121,18 @@
       const html = `
         <form id="customer-form" class="space-y-4">
           <div class="grid grid-cols-2 gap-3">
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車主姓名</label><input name="name" type="text" required value="${existing ? existing.name : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">聯絡電話</label><input name="phone" type="text" required value="${existing ? existing.phone : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車主姓名</label><input name="name" type="text" required value="${existing ? escapeHtml(existing.name) : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">聯絡電話</label><input name="phone" type="text" required value="${existing ? escapeHtml(existing.phone) : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           </div>
           <div class="grid grid-cols-2 gap-3">
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">愛車型號</label><input name="bikeModel" type="text" required value="${existing ? existing.bikeModel : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車牌號碼</label><input name="plate" type="text" required value="${existing ? existing.plate : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm uppercase" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">愛車型號</label><input name="bikeModel" type="text" required value="${existing ? escapeHtml(existing.bikeModel) : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車牌號碼</label><input name="plate" type="text" required value="${existing ? escapeHtml(existing.plate) : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm uppercase" /></div>
           </div>
           <div class="grid grid-cols-2 gap-3">
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">累積消費 (NT$)</label><input name="totalSpent" type="number" min="0" value="${existing ? existing.totalSpent : 0}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">累積消費 (NT$)</label><input name="totalSpent" type="number" min="0" value="${existing ? escapeHtml(existing.totalSpent) : 0}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
             <div><label class="block text-xs font-medium text-textMuted mb-1.5">來店次數</label><input name="visitCount" type="number" min="0" value="${existing ? existing.visitCount : 1}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           </div>
-          <div><label class="block text-xs font-medium text-textMuted mb-1.5">維修／改裝偏好備註</label><textarea name="notes" rows="3" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${existing ? (existing.notes || '') : ''}</textarea></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">維修／改裝偏好備註</label><textarea name="notes" rows="3" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${existing ? escapeHtml(existing.notes || '') : ''}</textarea></div>
           <div class="pt-2 flex justify-end gap-2">
             <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button>
             <button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">${existing ? '儲存修改' : '新增車主'}</button>
@@ -919,6 +1147,8 @@
           bikeModel: fd.get('bikeModel').trim(), plate: fd.get('plate').trim().toUpperCase(),
           totalSpent: Number(fd.get('totalSpent')) || 0, visitCount: Number(fd.get('visitCount')) || 0, notes: fd.get('notes').trim()
         };
+        const dupPlate = payload.plate && state.data.customers.find(c => c.plate === payload.plate && (!existing || c.id !== existing.id));
+        if (dupPlate && !confirm(`車牌 ${payload.plate} 已經建檔在 ${dupPlate.name} 名下，確定要再建一筆嗎？`)) return;
         if (existing) { const idx = state.data.customers.findIndex(c => c.id === existing.id); if (idx !== -1) state.data.customers[idx] = payload; }
         else state.data.customers.unshift(payload);
         saveData(state.data);
@@ -929,6 +1159,8 @@
     };
 
     window.deleteCustomer = (id) => {
+      const target = state.data.customers.find(c => c.id === id);
+      if (target && !confirm(`確定刪除車主 ${target.name} 的資料嗎？歷史結帳紀錄會保留。`)) return;
       state.data.customers = state.data.customers.filter(c => c.id !== id);
       saveData(state.data);
       closeModal();
@@ -938,7 +1170,7 @@
 
     // 模組 4：日記帳
     function renderJournalPage(container) {
-      const monthItems = state.data.journal.filter(j => j.date.startsWith(state.journalMonth)).sort((a, b) => b.date.localeCompare(a.date));
+      const monthItems = state.data.journal.filter(j => String(j.date || '').startsWith(state.journalMonth)).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
       const totalIncome = monthItems.filter(j => j.type === 'income').reduce((a, b) => a + (Number(b.amount) || 0), 0);
       const totalExpense = monthItems.filter(j => j.type === 'expense').reduce((a, b) => a + (Number(b.amount) || 0), 0);
       const filtered = monthItems.filter(j => state.journalFilter === 'all' || j.type === state.journalFilter).filter(j => state.journalCategoryFilter === 'all' || j.category === state.journalCategoryFilter);
@@ -960,7 +1192,7 @@
             <button onclick="state.journalMonth=shiftMonth(state.journalMonth,1);renderCurrentPage()" class="p-2 rounded-xl bg-base border border-metal hover:border-accent"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
             <select onchange="state.journalCategoryFilter=this.value;renderCurrentPage()" class="px-3 py-2 rounded-xl bg-base border border-metal text-xs text-textMain">
               <option value="all">所有分類</option>
-              ${allCats.map(c => `<option value="${c}" ${state.journalCategoryFilter === c ? 'selected' : ''}>${c}</option>`).join('')}
+              ${allCats.map(c => `<option value="${escapeHtml(c)}" ${state.journalCategoryFilter === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
             </select>
           </div>
           <div class="flex items-center gap-1.5 bg-base p-1 rounded-xl border border-metal">
@@ -971,12 +1203,12 @@
           <thead><tr class="bg-surface border-b border-metal text-xs font-semibold text-textMuted"><th class="py-3.5 px-4">日期</th><th class="py-3.5 px-4">分類</th><th class="py-3.5 px-4">說明</th><th class="py-3.5 px-4">紀錄人</th><th class="py-3.5 px-4 text-right">金額</th><th class="py-3.5 px-4 text-center">操作</th></tr></thead>
           <tbody class="divide-y divide-metal/60 text-sm">${filtered.length === 0 ? `<tr><td colspan="6" class="py-12 text-center text-textMuted">尚無符合條件的帳目</td></tr>` : filtered.map(j => `
             <tr class="hover:bg-cardHover/60">
-              <td class="py-3.5 px-4 whitespace-nowrap text-textMain">${j.date}</td>
-              <td class="py-3.5 px-4 whitespace-nowrap"><span class="px-2.5 py-0.5 rounded-full text-xs font-medium ${j.type === 'income' ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'}">${j.category}</span></td>
-              <td class="py-3.5 px-4 text-white">${j.item}${j.note ? `<span class="block text-xs text-textMuted">${j.note}</span>` : ''}</td>
-              <td class="py-3.5 px-4 text-textMuted text-xs whitespace-nowrap">${j.operator || '-'}</td>
+              <td class="py-3.5 px-4 whitespace-nowrap text-textMain">${escapeHtml(j.date)}</td>
+              <td class="py-3.5 px-4 whitespace-nowrap"><span class="px-2.5 py-0.5 rounded-full text-xs font-medium ${j.type === 'income' ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'}">${escapeHtml(j.category)}</span></td>
+              <td class="py-3.5 px-4 text-white">${escapeHtml(j.item)}${j.note ? `<span class="block text-xs text-textMuted">${escapeHtml(j.note)}</span>` : ''}</td>
+              <td class="py-3.5 px-4 text-textMuted text-xs whitespace-nowrap">${escapeHtml(j.operator || '-')}</td>
               <td class="py-3.5 px-4 text-right font-bold whitespace-nowrap ${j.type === 'income' ? 'text-emerald-400' : 'text-rose-400'}">${j.type === 'income' ? '+' : '-'}${formatMoney(j.amount)}</td>
-              <td class="py-3.5 px-4 text-center"><button onclick="deleteJournal('${j.id}')" class="p-2 rounded-xl hover:bg-rose-500/15 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
+              <td class="py-3.5 px-4 text-center"><button onclick="deleteJournal(decodeURIComponent('${encodeURIComponent(j.id)}'))\" class="p-2 rounded-xl hover:bg-rose-500/15 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
             </tr>`).join('')}</tbody>
         </table></div></div>`;
     }
@@ -988,7 +1220,7 @@
             <div><label class="block text-xs font-medium text-textMuted mb-1.5">日期</label><input name="date" type="date" required value="${getTodayStr()}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
             <div><label class="block text-xs font-medium text-textMuted mb-1.5">類型</label><select name="type" id="jrn-type-select" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm"><option value="expense">支出</option><option value="income">收入</option></select></div>
           </div>
-          <div><label class="block text-xs font-medium text-textMuted mb-1.5">分類</label><select name="category" id="jrn-cat-select" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${EXPENSE_CATEGORIES.map(c => `<option value="${c}">${c}</option>`).join('')}</select></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">分類</label><select name="category" id="jrn-cat-select" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${EXPENSE_CATEGORIES.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}</select></div>
           <div><label class="block text-xs font-medium text-textMuted mb-1.5">項目說明</label><input name="item" type="text" required class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           <div><label class="block text-xs font-medium text-textMuted mb-1.5">金額 (NT$)</label><input name="amount" type="number" min="1" required class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm font-bold" /></div>
           <div><label class="block text-xs font-medium text-textMuted mb-1.5">備註</label><input name="note" type="text" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
@@ -997,13 +1229,15 @@
       openModal('新增日記帳', html);
       document.getElementById('jrn-type-select').onchange = (e) => {
         const list = e.target.value === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
-        document.getElementById('jrn-cat-select').innerHTML = list.map(c => `<option value="${c}">${c}</option>`).join('');
+        document.getElementById('jrn-cat-select').innerHTML = list.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
       };
       document.getElementById('journal-form').onsubmit = (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
         const mgr = getCurrentManager();
-        const rec = { id: generateId('jrn'), date: fd.get('date'), type: fd.get('type'), category: fd.get('category'), item: fd.get('item').trim(), amount: Number(fd.get('amount')) || 0, note: fd.get('note').trim(), operator: mgr ? mgr.name : '系統', refId: null };
+        const amount = Number(fd.get('amount')) || 0;
+        if (amount <= 0) { showToast('請填寫大於 0 的金額'); return; }
+        const rec = { id: generateId('jrn'), date: fd.get('date'), type: fd.get('type'), category: fd.get('category'), item: fd.get('item').trim(), amount, note: fd.get('note').trim(), operator: mgr ? mgr.name : '系統', refId: null };
         state.data.journal.push(rec);
         state.journalMonth = rec.date.slice(0, 7);
         saveData(state.data);
@@ -1014,6 +1248,14 @@
     };
 
     window.deleteJournal = (id) => {
+      const rec = state.data.journal.find(j => j.id === id);
+      if (!rec) return;
+      if (rec.refId && state.data.checkouts.some(c => c.id === rec.refId)) {
+        if (!confirm('這筆收入是結帳單自動寫入的，刪除會連同結帳單一起刪除，確定嗎？')) return;
+        deleteCheckout(rec.refId, true);
+        return;
+      }
+      if (!confirm('確定刪除這筆帳目嗎？')) return;
       state.data.journal = state.data.journal.filter(j => j.id !== id);
       saveData(state.data);
       renderCurrentPage();
@@ -1022,20 +1264,46 @@
 
     // 模組 5：業績薪酬
     function calculateStaffPayroll(staff, monthStr) {
-      const checkouts = state.data.checkouts.filter(c => c.date.startsWith(monthStr) && (c.staffIds || []).includes(staff.id));
-      let laborTotal = 0, partsTotal = 0;
-      checkouts.forEach(c => {
-        const shareCount = Math.max(1, (c.staffIds || []).length);
-        laborTotal += (Number(c.laborAmount) || 0) / shareCount;
-        partsTotal += (Number(c.partsAmount) || 0) / shareCount;
-      });
+      const checkouts = state.data.checkouts.filter(c => String(c.date || '').startsWith(monthStr) && (c.staffIds || []).includes(staff.id));
       const laborRate = Number(staff.laborCommissionRate) || 0;
       const partsRate = Number(staff.partsCommissionRate) || 0;
-      const laborCommission = Math.round(laborTotal * (laborRate / 100));
-      const partsCommission = Math.round(partsTotal * (partsRate / 100));
+      let laborSales = 0, partsSales = 0, laborCommissionRaw = 0, partsCommissionRaw = 0;
+      const details = [];
+      checkouts.forEach(c => {
+        const shareCount = Math.max(1, (c.staffIds || []).length);
+        const amountShare = (Number(c.amount) || ((Number(c.laborAmount) || 0) + (Number(c.partsAmount) || 0))) / shareCount;
+        let commission = 0;
+        let rateLabel = '';
+        if (c.category || c.commissionType) {
+          // 新規則：每單依類別用一個抽成率乘整單總金額
+          const type = c.commissionType || (findServiceCategory(c.category) || {}).commissionType || inferCommissionType(c.category);
+          const rate = type === 'labor' ? laborRate : type === 'parts' ? partsRate : 0;
+          commission = amountShare * rate / 100;
+          rateLabel = type === 'none' ? '不抽成' : `${type === 'labor' ? '工資率' : '零件率'} ${rate}%`;
+          if (type === 'labor') { laborSales += amountShare; laborCommissionRaw += commission; }
+          if (type === 'parts') { partsSales += amountShare; partsCommissionRaw += commission; }
+        } else {
+          // 舊結帳單沒有類別：維持舊的工資／零件拆分算法，不改歷史薪資
+          const laborShare = (Number(c.laborAmount) || 0) / shareCount;
+          const partsShare = (Number(c.partsAmount) || 0) / shareCount;
+          laborSales += laborShare; partsSales += partsShare;
+          laborCommissionRaw += laborShare * laborRate / 100;
+          partsCommissionRaw += partsShare * partsRate / 100;
+          commission = laborShare * laborRate / 100 + partsShare * partsRate / 100;
+          rateLabel = '舊單拆分';
+        }
+        details.push({
+          date: c.date || '', category: c.category || '未分類', item: c.item || '',
+          amountShare, rateLabel, commission: Math.round(commission),
+        });
+      });
+      const laborCommission = Math.round(laborCommissionRaw);
+      const partsCommission = Math.round(partsCommissionRaw);
       const totalCommission = laborCommission + partsCommission;
       const baseSalary = Number(staff.baseSalary) || 0;
-      return { orderCount: checkouts.length, salesTotal: laborTotal + partsTotal, laborTotal, partsTotal, laborRate, partsRate, laborCommission, partsCommission, totalCommission, baseSalary, totalPay: baseSalary + totalCommission };
+      const salesTotal = checkouts.reduce((acc, c) => acc
+        + (Number(c.amount) || ((Number(c.laborAmount) || 0) + (Number(c.partsAmount) || 0))) / Math.max(1, (c.staffIds || []).length), 0);
+      return { orderCount: checkouts.length, salesTotal, laborSales, partsSales, laborRate, partsRate, laborCommission, partsCommission, totalCommission, baseSalary, totalPay: baseSalary + totalCommission, details };
     }
 
     function renderPayrollPage(container) {
@@ -1044,23 +1312,27 @@
         return `
           <div class="bg-card border border-metal rounded-3xl p-5 sm:p-6">
             <div class="flex items-start justify-between gap-3 mb-4">
-              <div><span class="text-xs px-2.5 py-0.5 rounded-full bg-base border border-metal text-accent font-medium">${s.role}</span><h3 class="text-lg font-bold text-white mt-2">${s.name}</h3></div>
+              <div><span class="text-xs px-2.5 py-0.5 rounded-full bg-base border border-metal text-accent font-medium">${escapeHtml(s.role)}</span><h3 class="text-lg font-bold text-white mt-2">${escapeHtml(s.name)}</h3></div>
               <div class="text-right"><div class="text-xs text-textMuted">預估應發薪資</div><div class="text-2xl font-bold text-accent">${formatMoney(p.totalPay)}</div></div>
             </div>
             <div class="grid grid-cols-3 gap-2.5 mb-4">
               <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-textMuted">總業績 (${p.orderCount}單)</div><div class="font-bold text-sm text-white mt-0.5">${formatMoney(p.salesTotal)}</div></div>
-              <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-emerald-400">工資抽成 (${p.laborRate}%)</div><div class="font-bold text-sm text-emerald-400 mt-0.5">${formatMoney(p.laborCommission)}</div></div>
-              <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-sky-400">零件抽成 (${p.partsRate}%)</div><div class="font-bold text-sm text-sky-400 mt-0.5">${formatMoney(p.partsCommission)}</div></div>
+              <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-emerald-400">工資類抽成 (${p.laborRate}%)</div><div class="font-bold text-sm text-emerald-400 mt-0.5">${formatMoney(p.laborCommission)}</div><div class="text-[10px] text-textMuted mt-0.5">業績 ${formatMoney(p.laborSales)}</div></div>
+              <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-sky-400">零件類抽成 (${p.partsRate}%)</div><div class="font-bold text-sm text-sky-400 mt-0.5">${formatMoney(p.partsCommission)}</div><div class="text-[10px] text-textMuted mt-0.5">業績 ${formatMoney(p.partsSales)}</div></div>
             </div>
             <div class="space-y-1.5 text-sm border-t border-metal pt-3">
               <div class="flex justify-between"><span class="text-textMuted">基本底薪</span><span class="font-medium text-white">${formatMoney(p.baseSalary)}</span></div>
               <div class="flex justify-between"><span class="text-textMuted">抽成獎金合計</span><span class="font-medium text-emerald-400">+${formatMoney(p.totalCommission)}</span></div>
             </div>
+            ${p.details.length ? `<div class="mt-3 pt-3 border-t border-metal space-y-1.5">
+              <div class="text-[11px] font-semibold text-textMuted">抽成明細（總金額 × 類別抽成率）</div>
+              ${p.details.map(d => `<div class="flex items-center justify-between gap-2 text-xs"><span class="text-textMuted truncate">${escapeHtml(d.date)} ${escapeHtml(d.category)} ${escapeHtml(d.item)}</span><span class="whitespace-nowrap text-textMain">${formatMoney(d.amountShare)} × ${escapeHtml(d.rateLabel)} = <strong class="text-emerald-400">${formatMoney(d.commission)}</strong></span></div>`).join('')}
+            </div>` : ''}
           </div>`;
       }).join('');
       container.innerHTML = `
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-          <div><h1 class="text-2xl font-bold text-white">業績薪酬</h1><p class="text-sm text-textMuted mt-1">即時連動「人員管理」中的底薪、工資抽成 (%) 與零件/改裝品抽成 (%)</p></div>
+          <div><h1 class="text-2xl font-bold text-white">業績薪酬</h1><p class="text-sm text-textMuted mt-1">每單依服務類別用一個抽成率乘整單總金額；類別歸類在「系統設定」調整</p></div>
           <div class="flex items-center gap-2 bg-card p-1.5 rounded-2xl border border-metal">
             <button onclick="state.payrollMonth=shiftMonth(state.payrollMonth,-1);renderCurrentPage()" class="p-2 rounded-xl hover:bg-base text-textMain"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
             <input type="month" value="${state.payrollMonth}" onchange="state.payrollMonth=this.value;renderCurrentPage()" class="px-2 py-1 bg-transparent text-sm font-semibold text-white focus:outline-none" />
@@ -1072,8 +1344,8 @@
 
     // 模組 6：營運報表
     function renderReportsPage(container) {
-      const monthCheckouts = state.data.checkouts.filter(c => c.date.startsWith(state.reportsMonth));
-      const monthJournal = state.data.journal.filter(j => j.date.startsWith(state.reportsMonth));
+      const monthCheckouts = state.data.checkouts.filter(c => String(c.date || '').startsWith(state.reportsMonth));
+      const monthJournal = state.data.journal.filter(j => String(j.date || '').startsWith(state.reportsMonth));
       const revenue = monthJournal.filter(j => j.type === 'income').reduce((a, b) => a + (Number(b.amount) || 0), 0);
       const expense = monthJournal.filter(j => j.type === 'expense').reduce((a, b) => a + (Number(b.amount) || 0), 0);
       const net = revenue - expense;
@@ -1122,16 +1394,16 @@
               <div>
                 <div class="flex items-start justify-between gap-2 mb-4">
                   <div class="flex items-center gap-3 min-w-0">
-                    <div class="w-11 h-11 rounded-2xl bg-base border border-metal text-accent flex items-center justify-center font-bold text-lg shrink-0">${s.name.slice(0, 1)}</div>
+                    <div class="w-11 h-11 rounded-2xl bg-base border border-metal text-accent flex items-center justify-center font-bold text-lg shrink-0">${escapeHtml(String(s.name || "?").slice(0, 1))}</div>
                     <div class="min-w-0">
-                      <div class="flex items-center gap-1.5 flex-wrap"><h3 class="font-bold text-base text-white truncate">${s.name}</h3>${s.status === 'inactive' ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">已停用</span>` : `<span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">在職</span>`}</div>
-                      <div class="text-xs text-textMuted mt-0.5">${s.role}</div>
+                      <div class="flex items-center gap-1.5 flex-wrap"><h3 class="font-bold text-base text-white truncate">${escapeHtml(s.name)}</h3>${s.status === 'inactive' ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">已停用</span>` : `<span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">在職</span>`}</div>
+                      <div class="text-xs text-textMuted mt-0.5">${escapeHtml(s.role)}</div>
                     </div>
                   </div>
                 </div>
                 <div class="space-y-1.5 text-xs text-textMuted mb-4">
-                  <div class="flex items-center gap-1.5"><i data-lucide="phone" class="w-3.5 h-3.5 text-accent"></i>${s.phone || '未填寫'}</div>
-                  <div class="flex items-center gap-1.5"><i data-lucide="calendar" class="w-3.5 h-3.5 text-accent"></i>到職日：${s.hireDate || '未填寫'}</div>
+                  <div class="flex items-center gap-1.5"><i data-lucide="phone" class="w-3.5 h-3.5 text-accent"></i>${escapeHtml(s.phone || '未填寫')}</div>
+                  <div class="flex items-center gap-1.5"><i data-lucide="calendar" class="w-3.5 h-3.5 text-accent"></i>到職日：${escapeHtml(s.hireDate || '未填寫')}</div>
                 </div>
                 <div class="grid grid-cols-3 gap-2 mb-4">
                   <div class="p-2.5 rounded-xl bg-base border border-metal text-center"><div class="text-[10px] text-textMuted">底薪</div><div class="font-bold text-xs text-white mt-0.5">${formatMoney(s.baseSalary)}</div></div>
@@ -1140,8 +1412,8 @@
                 </div>
               </div>
               <div class="flex items-center justify-end gap-2 pt-3 border-t border-metal">
-                <button onclick="openStaffModal('${s.id}')" class="px-3.5 py-2 rounded-xl bg-base hover:bg-cardHover border border-metal text-xs font-medium text-white inline-flex items-center gap-1"><i data-lucide="sliders" class="w-3.5 h-3.5 text-accent"></i>編輯 / 抽成</button>
-                ${!s.isManager ? `<button onclick="deleteStaff('${s.id}')" class="p-2 rounded-xl bg-base hover:bg-rose-500/15 border border-metal text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>` : ''}
+                <button onclick="openStaffModal(decodeURIComponent('${encodeURIComponent(s.id)}'))\" class="px-3.5 py-2 rounded-xl bg-base hover:bg-cardHover border border-metal text-xs font-medium text-white inline-flex items-center gap-1"><i data-lucide="sliders" class="w-3.5 h-3.5 text-accent"></i>編輯 / 抽成</button>
+                ${!s.isManager ? `<button onclick="deleteStaff(decodeURIComponent('${encodeURIComponent(s.id)}'))\" class="p-2 rounded-xl bg-base hover:bg-rose-500/15 border border-metal text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>` : ''}
               </div>
             </div>`;
         }).join('')}</div>`;
@@ -1152,11 +1424,11 @@
       const html = `
         <form id="staff-form" class="space-y-4">
           <div class="grid grid-cols-2 gap-3">
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">姓名</label><input name="name" type="text" required value="${existing ? existing.name : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">職稱</label><select name="role" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${STAFF_ROLES.map(r => `<option value="${r}" ${existing && existing.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">姓名</label><input name="name" type="text" required value="${existing ? escapeHtml(existing.name) : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">職稱</label><select name="role" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${[...new Set([...(existing && existing.role ? [existing.role] : []), ...STAFF_ROLES])].map(r => `<option value="${escapeHtml(r)}" ${existing && existing.role === r ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('')}</select></div>
           </div>
           <div class="grid grid-cols-2 gap-3">
-            <div><label class="block text-xs font-medium text-textMuted mb-1.5">聯絡電話</label><input name="phone" type="text" value="${existing ? (existing.phone || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">聯絡電話</label><input name="phone" type="text" value="${existing ? escapeHtml(existing.phone || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
             <div><label class="block text-xs font-medium text-textMuted mb-1.5">到職日</label><input name="hireDate" type="date" value="${existing ? (existing.hireDate || getTodayStr()) : getTodayStr()}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           </div>
           <div class="grid grid-cols-2 gap-3">
@@ -1167,13 +1439,23 @@
             <div><label class="block text-xs font-medium text-emerald-400 mb-1.5">工資抽成比例 (%)</label><input name="laborCommissionRate" type="number" min="0" max="100" step="0.5" required value="${existing ? existing.laborCommissionRate : 15}" class="w-full px-3 py-2 rounded-xl bg-card border border-metal text-emerald-400 text-sm font-bold" /></div>
             <div><label class="block text-xs font-medium text-sky-400 mb-1.5">零件/改裝品抽成 (%)</label><input name="partsCommissionRate" type="number" min="0" max="100" step="0.5" required value="${existing ? existing.partsCommissionRate : 5}" class="w-full px-3 py-2 rounded-xl bg-card border border-metal text-sky-400 text-sm font-bold" /></div>
           </div>
+          <label class="inline-flex items-center gap-2 text-sm text-textMain cursor-pointer"><input name="isManager" type="checkbox" ${existing && existing.isManager ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" />管理者身分（可切換管理身分）</label>
           <div class="pt-2 flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button><button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">${existing ? '儲存設定' : '新增員工'}</button></div>
         </form>`;
       openModal(existing ? `編輯員工 - ${existing.name}` : '新增員工', html);
       document.getElementById('staff-form').onsubmit = (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        const payload = { id: existing ? existing.id : generateId('staff'), name: fd.get('name').trim(), role: fd.get('role'), phone: fd.get('phone').trim(), hireDate: fd.get('hireDate'), baseSalary: Number(fd.get('baseSalary')) || 0, laborCommissionRate: Number(fd.get('laborCommissionRate')) || 0, partsCommissionRate: Number(fd.get('partsCommissionRate')) || 0, status: fd.get('status'), isManager: existing ? existing.isManager : false };
+        const payload = { id: existing ? existing.id : generateId('staff'), name: fd.get('name').trim(), role: fd.get('role'), phone: fd.get('phone').trim(), hireDate: fd.get('hireDate'), baseSalary: Number(fd.get('baseSalary')) || 0, laborCommissionRate: Number(fd.get('laborCommissionRate')) || 0, partsCommissionRate: Number(fd.get('partsCommissionRate')) || 0, status: fd.get('status'), isManager: fd.get('isManager') === 'on' };
+        const activeManagers = state.data.staff.filter(x => x.isManager && x.status !== 'inactive' && (!existing || x.id !== existing.id));
+        if (existing && existing.isManager && existing.status !== 'inactive'
+            && (!payload.isManager || payload.status === 'inactive') && activeManagers.length === 0) {
+          showToast('至少要保留一位在職管理者，不能取消最後一位管理者');
+          return;
+        }
+        payload.laborCommissionRate = Math.min(100, Math.max(0, payload.laborCommissionRate));
+        payload.partsCommissionRate = Math.min(100, Math.max(0, payload.partsCommissionRate));
+        payload.baseSalary = Math.max(0, payload.baseSalary);
         if (existing) { const idx = state.data.staff.findIndex(s => s.id === existing.id); if (idx !== -1) state.data.staff[idx] = payload; }
         else state.data.staff.push(payload);
         saveData(state.data);
@@ -1185,10 +1467,138 @@
     };
 
     window.deleteStaff = (id) => {
+      const target = state.data.staff.find(s => s.id === id);
+      if (!target) return;
+      if (target.isManager) { showToast('管理者不能刪除，請先取消管理者身分'); return; }
+      if (!confirm(`確定刪除員工 ${target.name} 嗎？歷史業績紀錄會保留。`)) return;
       state.data.staff = state.data.staff.filter(s => s.id !== id);
       saveData(state.data);
       renderCurrentPage();
       showToast('已刪除該名員工');
+    };
+
+    // 模組 8：系統設定（服務類別／備份）
+    function renderSettingsPage(container) {
+      const typeLabel = { labor: '工資率', parts: '零件率', none: '不抽成' };
+      const rows = getServiceCategories(true).map(c => `
+        <div class="flex items-center justify-between gap-3 p-4 rounded-2xl bg-base border border-metal ${c.active === false ? 'opacity-50' : ''}">
+          <div class="min-w-0">
+            <div class="font-semibold text-white truncate">${escapeHtml(c.name)}${c.active === false ? '<span class="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">已停用</span>' : ''}</div>
+            <div class="text-xs text-textMuted mt-0.5">抽成歸類：${typeLabel[c.commissionType] || '工資率'}</div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button onclick="openCategoryModal('${escapeHtml(c.id)}')" class="px-3 py-2 rounded-xl bg-card hover:bg-cardHover border border-metal text-xs font-medium text-white">編輯</button>
+            <button onclick="deleteCategory('${escapeHtml(c.id)}')" class="p-2 rounded-xl bg-card hover:bg-rose-500/15 border border-metal text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+          </div>
+        </div>`).join('');
+      container.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div><h1 class="text-2xl font-bold text-white">系統設定</h1><p class="text-sm text-textMuted mt-1">服務類別會出現在新增預約工單與結帳，抽成依類別歸類計算</p></div>
+          <button onclick="openCategoryModal()" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-accent hover:bg-accentDark text-white font-semibold text-sm shadow-lg shadow-orange-900/30 transition-all"><i data-lucide="plus" class="w-4 h-4"></i>新增服務類別</button>
+        </div>
+        <div class="bg-card border border-metal rounded-3xl p-5 mb-6">
+          <h3 class="font-bold text-base text-white mb-4">服務類別與抽成歸類</h3>
+          <div class="space-y-2.5">${rows}</div>
+          <p class="text-xs text-textMuted mt-4 leading-relaxed">抽成算法：整單總金額 × 該類別對應的抽成率。例如售出精品 $8,000、零件率 10%，抽成 $800。改名會同步更新既有工單與結帳紀錄的類別名稱；改歸類只影響之後的新結帳，舊結帳保留當時的歸類。</p>
+        </div>
+        <div class="bg-card border border-metal rounded-3xl p-5">
+          <h3 class="font-bold text-base text-white mb-2">資料備份</h3>
+          <p class="text-xs text-textMuted mb-4 leading-relaxed">目前共 ${state.data.schedules.length} 筆工單、${state.data.checkouts.length} 筆結帳、${state.data.customers.length} 位客戶、${state.data.journal.length} 筆日記帳。建議定期匯出備份存好。</p>
+          <div class="flex flex-wrap gap-2.5">
+            <button onclick="exportBackup()" class="px-4 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold inline-flex items-center gap-2"><i data-lucide="download" class="w-4 h-4"></i>匯出 JSON 備份</button>
+            <label class="px-4 py-2.5 rounded-xl bg-base hover:bg-cardHover border border-metal text-sm font-medium text-white cursor-pointer inline-flex items-center gap-2">
+              <i data-lucide="upload" class="w-4 h-4"></i>匯入備份（合併）
+              <input type="file" accept="application/json,.json" class="hidden" onchange="importBackup(this)" />
+            </label>
+          </div>
+        </div>`;
+    }
+
+    window.openCategoryModal = (editId = null) => {
+      const existing = editId ? state.data.serviceCategories.find(c => c.id === editId) : null;
+      const html = `
+        <form id="category-form" class="space-y-4">
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">類別名稱</label><input name="name" type="text" required value="${existing ? escapeHtml(existing.name) : ''}" placeholder="例如：售出機車" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">抽成歸類</label><select name="commissionType" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">
+            <option value="labor" ${existing && existing.commissionType === 'labor' ? 'selected' : ''}>用工資抽成率</option>
+            <option value="parts" ${existing && existing.commissionType === 'parts' ? 'selected' : ''}>用零件抽成率</option>
+            <option value="none" ${existing && existing.commissionType === 'none' ? 'selected' : ''}>不抽成</option>
+          </select></div>
+          <label class="inline-flex items-center gap-2 text-sm text-textMain cursor-pointer"><input name="active" type="checkbox" ${!existing || existing.active !== false ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" />啟用（停用後新增工單選不到，舊紀錄不受影響）</label>
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button>
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">${existing ? '儲存設定' : '新增類別'}</button>
+          </div>
+        </form>`;
+      openModal(existing ? '編輯服務類別' : '新增服務類別', html);
+      document.getElementById('category-form').onsubmit = (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const name = fd.get('name').trim();
+        if (!name) return;
+        const dup = state.data.serviceCategories.find(c => c.name === name && (!existing || c.id !== existing.id));
+        if (dup) { showToast('已經有同名的服務類別了'); return; }
+        const payload = {
+          id: existing ? existing.id : generateId('cat'),
+          name,
+          commissionType: fd.get('commissionType'),
+          active: fd.get('active') === 'on',
+        };
+        if (existing) {
+          const oldName = existing.name;
+          const idx = state.data.serviceCategories.findIndex(c => c.id === existing.id);
+          if (idx !== -1) state.data.serviceCategories[idx] = payload;
+          if (oldName !== name) {
+            state.data.schedules.forEach(x => { if (x.category === oldName) x.category = name; });
+            state.data.checkouts.forEach(x => { if (x.category === oldName) x.category = name; });
+          }
+        } else {
+          state.data.serviceCategories.push(payload);
+        }
+        saveData(state.data);
+        closeModal();
+        renderCurrentPage();
+        showToast(existing ? '已更新服務類別' : `已新增類別：${name}`);
+      };
+    };
+
+    window.deleteCategory = (id) => {
+      const target = state.data.serviceCategories.find(c => c.id === id);
+      if (!target) return;
+      if (!confirm(`確定刪除服務類別「${target.name}」嗎？既有工單與結帳紀錄會保留原類別名稱。`)) return;
+      state.data.serviceCategories = state.data.serviceCategories.filter(c => c.id !== id);
+      saveData(state.data);
+      renderCurrentPage();
+      showToast('已刪除服務類別');
+    };
+
+    window.exportBackup = () => {
+      const backup = { exportedAt: new Date().toISOString(), data: normalizeData(state.data) };
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `pvh-workshop-backup-${getTodayStr()}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      showToast('已匯出備份');
+    };
+
+    window.importBackup = async (input) => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        const incoming = normalizeData(parsed.data || parsed);
+        if (!confirm('匯入會把備份與目前資料逐筆合併（不會整包覆蓋），確定要匯入嗎？')) return;
+        state.data = mergeData(state.data, incoming);
+        saveData(state.data);
+        renderCurrentPage();
+        showToast('備份已合併匯入');
+      } catch (err) {
+        console.error(err);
+        showToast('匯入失敗：檔案格式不正確');
+      }
     };
 
     // 登入表單處理
@@ -1204,7 +1614,9 @@
         const password = document.getElementById('login-password').value;
         await signInWithEmailAndPassword(auth, email, password);
       } catch (err) {
-        errBox.textContent = '登入失敗，請確認共用管理員 Email 與密碼是否正確。';
+        errBox.textContent = /network/i.test(String(err && err.code || ''))
+          ? '登入失敗：網路連不上，請確認網路後再試。'
+          : '登入失敗，請確認共用管理員 Email 與密碼是否正確。';
         errBox.classList.remove('hidden');
       } finally {
         btn.disabled = false;
@@ -1214,6 +1626,13 @@
     });
 
     window.logoutFirebase = async () => {
+      if (pendingSaveData) {
+        showToast('正在把最後的修改同步到雲端...');
+        await flushSave();
+        if (pendingSaveData) {
+          if (!confirm('還有修改沒有同步成功，現在登出可能遺失這些修改。確定要登出嗎？')) return;
+        }
+      }
       if (unsubscribeDb) { unsubscribeDb(); unsubscribeDb = null; }
       await signOut(auth);
       showToast('已登出系統');
@@ -1233,35 +1652,50 @@
 
       gate.classList.add('hidden');
       shell.classList.remove('hidden');
+      setSyncBadge('syncing');
       updateManagerDisplay();
       navigateTo(state.currentPage || 'schedule');
 
       const dbRef = ref(db, DB_PATH);
       if (unsubscribeDb) unsubscribeDb();
-      unsubscribeDb = onValue(dbRef, async (snapshot) => {
-        isRemoteUpdating = true;
+      unsubscribeDb = onValue(dbRef, (snapshot) => {
         try {
           if (snapshot.exists()) {
-            state.data = normalizeData(snapshot.val());
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(state.data));
+            const remote = normalizeData(snapshot.val());
+            baselineData = remote;
+            // 雲端與本機逐筆合併，本機尚未同步的新資料不會被雲端舊資料蓋掉
+            const merged = mergeData(remote, state.data);
+            const changed = canonicalStringify(merged) !== canonicalStringify(normalizeData(state.data));
+            state.data = merged;
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch (_) {}
+            updateManagerDisplay();
+            const active = document.activeElement;
+            const appContent = document.getElementById('app-content');
+            const typing = active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)
+              && appContent && appContent.contains(active);
+            if (changed && !typing) renderCurrentPage();
+            if (canonicalStringify(merged) !== canonicalStringify(remote)) {
+              // 本機有雲端沒有的資料（例如離線時輸入的），補推上雲端
+              pendingSaveData = stampChanges(normalizeData(merged), remote);
+              flushSave();
+            } else if (!pendingSaveData) {
+              setSyncBadge('synced');
+            }
           } else {
-            const empty = getEmptyData();
-            state.data = empty;
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(empty));
-            await set(dbRef, empty);
+            // 雲端尚無資料：把本機現有資料上傳，絕不拿空資料覆蓋本機
+            baselineData = normalizeData({});
+            pendingSaveData = stampChanges(normalizeData(state.data), baselineData);
+            flushSave();
           }
-          updateManagerDisplay();
-          renderCurrentPage();
-          setSyncBadge('synced');
         } catch (err) {
           console.error('雲端同步例外:', err);
           setSyncBadge('error');
-        } finally {
-          isRemoteUpdating = false;
+          showToast('雲端同步發生問題，資料保留在本機，請截圖給皮皮');
         }
       }, (err) => {
         console.error('監聽失敗:', err);
         setSyncBadge('error');
+        showToast('雲端連線失敗，目前顯示本機資料，請確認網路後重新整理');
       });
     });
 
