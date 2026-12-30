@@ -939,7 +939,7 @@
           <td class="py-3.5 px-4 whitespace-nowrap"><span class="px-2.5 py-1 rounded-full text-xs font-medium bg-base border border-metal text-textMain">${escapeHtml(c.paymentMethod)}</span></td>
           <td class="py-3.5 px-4 whitespace-nowrap text-textMain">${getStaffNames(c.staffIds)}</td>
           <td class="py-3.5 px-4 text-right font-bold text-accent whitespace-nowrap">${formatMoney(c.amount)}</td>
-          <td class="py-3.5 px-4 text-center"><button onclick="deleteCheckout(decodeURIComponent('${encodeURIComponent(c.id)}'))\" class="p-2 rounded-xl hover:bg-rose-500/15 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
+          <td class="py-3.5 px-4 text-center whitespace-nowrap"><button onclick="openEditCheckoutModal(decodeURIComponent('${encodeURIComponent(c.id)}'))\" class="p-2 rounded-xl hover:bg-base text-textMuted hover:text-white" title="編輯結帳單"><i data-lucide="pencil" class="w-4 h-4"></i></button><button onclick="deleteCheckout(decodeURIComponent('${encodeURIComponent(c.id)}'))\" class="p-2 rounded-xl hover:bg-rose-500/15 text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
         </tr>`).join('');
     }
 
@@ -1042,6 +1042,87 @@
       saveData(state.data);
       renderCurrentPage();
       showToast('已刪除結帳單及對應日記帳');
+    };
+
+    window.openEditCheckoutModal = (id) => {
+      const chk = state.data.checkouts.find(c => c.id === id);
+      if (!chk) return;
+      const staffChecks = getActiveStaff().map(s => {
+        const checked = (chk.staffIds || []).includes(s.id);
+        return `<label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-base border border-metal cursor-pointer text-sm text-textMain hover:border-accent/60"><input type="checkbox" name="staffIds" value="${escapeHtml(s.id)}" ${checked ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" /><span>${escapeHtml(s.name)}</span></label>`;
+      }).join('');
+      const html = `
+        <form id="edit-checkout-form" class="space-y-4">
+          ${!chk.category ? `<p class="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3.5 py-2.5">這是舊結帳單，還沒有服務類別。選好類別儲存後，抽成會改用「總金額 × 類別抽成率」計算。</p>` : ''}
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">日期</label><input name="date" type="date" required value="${escapeHtml(chk.date || '')}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">結帳單號</label><input name="orderNo" type="text" required value="${escapeHtml(chk.orderNo || '')}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車主姓名</label><input name="customer" type="text" required value="${escapeHtml(chk.customer || '')}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車牌</label><input name="plate" type="text" value="${escapeHtml(chk.plate || '')}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm uppercase" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">車款</label><input name="bikeModel" type="text" value="${escapeHtml(chk.bikeModel || '')}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          </div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務項目明細</label><input name="item" type="text" required value="${escapeHtml(chk.item || '')}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務類別（決定抽成率）</label><select name="category" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${categoryOptions(chk.category || '')}</select></div>
+            <div><label class="block text-xs font-medium text-accent mb-1.5">總金額 (NT$)</label><input name="amount" type="number" min="1" required value="${escapeHtml(chk.amount || ((Number(chk.laborAmount) || 0) + (Number(chk.partsAmount) || 0)))}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm font-bold" /></div>
+          </div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">付款方式</label><select name="paymentMethod" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${[...new Set([...(chk.paymentMethod ? [chk.paymentMethod] : []), ...PAYMENT_METHODS])].map(pay => `<option value="${escapeHtml(pay)}" ${chk.paymentMethod === pay ? 'selected' : ''}>${escapeHtml(pay)}</option>`).join('')}</select></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">指定技師</label><div class="flex flex-wrap gap-2">${staffChecks}</div></div>
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button>
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">儲存修改</button>
+          </div>
+        </form>`;
+      openModal('編輯結帳單', html);
+      document.getElementById('edit-checkout-form').onsubmit = (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const total = Number(fd.get('amount')) || 0;
+        if (total <= 0) { showToast('請填寫大於 0 的總金額'); return; }
+        const orderNo = fd.get('orderNo').trim();
+        if (state.data.checkouts.some(c => c.id !== chk.id && c.orderNo === orderNo)) {
+          showToast('這個結帳單號已經被其他單用了'); return;
+        }
+        const categoryName = fd.get('category');
+        const categoryDef = findServiceCategory(categoryName);
+        const commissionType = categoryDef ? categoryDef.commissionType : inferCommissionType(categoryName);
+        const staffIds = fd.getAll('staffIds');
+        const oldAmount = Number(chk.amount) || ((Number(chk.laborAmount) || 0) + (Number(chk.partsAmount) || 0));
+        const oldCust = state.data.customers.find(c => c.name === chk.customer || (c.plate && chk.plate && c.plate === chk.plate));
+        Object.assign(chk, {
+          orderNo, date: fd.get('date'),
+          customer: fd.get('customer').trim(), plate: fd.get('plate').trim().toUpperCase(),
+          bikeModel: fd.get('bikeModel').trim(), item: fd.get('item').trim(),
+          category: categoryName, commissionType,
+          laborAmount: commissionType === 'labor' ? total : 0,
+          partsAmount: commissionType === 'parts' ? total : 0,
+          amount: total, paymentMethod: fd.get('paymentMethod'),
+          staffIds: staffIds.length ? staffIds : [state.data.currentManagerId],
+        });
+        const linked = state.data.journal.find(j => j.refId === chk.id);
+        if (linked) {
+          linked.date = chk.date;
+          linked.amount = total;
+          linked.item = `[${chk.orderNo}] ${chk.customer} (${chk.plate || '散客'}) - ${chk.item}`;
+          linked.note = chk.paymentMethod;
+        }
+        if (oldCust) {
+          oldCust.totalSpent = Math.max(0, (Number(oldCust.totalSpent) || 0) - oldAmount);
+          oldCust.visitCount = Math.max(0, (Number(oldCust.visitCount) || 0) - 1);
+        }
+        const newCust = state.data.customers.find(c => c.name === chk.customer || (c.plate && chk.plate && c.plate === chk.plate));
+        if (newCust) {
+          newCust.totalSpent = (Number(newCust.totalSpent) || 0) + total;
+          newCust.visitCount = (Number(newCust.visitCount) || 0) + 1;
+        }
+        state.checkoutMonth = String(chk.date || '').slice(0, 7) || state.checkoutMonth;
+        saveData(state.data);
+        closeModal();
+        renderCurrentPage();
+        showToast('已更新結帳單，抽成依類別重新計算');
+      };
     };
 
     // 模組 3：客戶資料管理
@@ -1324,6 +1405,7 @@
               <div class="flex justify-between"><span class="text-textMuted">基本底薪</span><span class="font-medium text-white">${formatMoney(p.baseSalary)}</span></div>
               <div class="flex justify-between"><span class="text-textMuted">抽成獎金合計</span><span class="font-medium text-emerald-400">+${formatMoney(p.totalCommission)}</span></div>
             </div>
+            ${p.details.some(d => d.rateLabel === '舊單拆分') ? `<p class="text-[11px] text-amber-400 mt-3">有舊結帳單還沒分類，暫用舊拆分算法。到「結帳管理」點該筆的鉛筆，選好服務類別儲存後，就會改用總金額 × 類別抽成率。</p>` : ''}
             ${p.details.length ? `<div class="mt-3 pt-3 border-t border-metal space-y-1.5">
               <div class="text-[11px] font-semibold text-textMuted">抽成明細（總金額 × 類別抽成率）</div>
               ${p.details.map(d => `<div class="flex items-center justify-between gap-2 text-xs"><span class="text-textMuted truncate">${escapeHtml(d.date)} ${escapeHtml(d.category)} ${escapeHtml(d.item)}</span><span class="whitespace-nowrap text-textMain">${formatMoney(d.amountShare)} × ${escapeHtml(d.rateLabel)} = <strong class="text-emerald-400">${formatMoney(d.commission)}</strong></span></div>`).join('')}
