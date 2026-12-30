@@ -135,6 +135,10 @@
             <i data-lucide="calendar-days" class="w-5 h-5"></i>
             <span>每日行程安排及預約</span>
           </button>
+          <button data-page="calendar" onclick="navigateTo('calendar')" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-[14px] font-medium text-textMuted hover:bg-cardHover hover:text-white transition-all border-l-[3px] border-transparent">
+            <i data-lucide="calendar-range" class="w-5 h-5"></i>
+            <span>總月曆</span>
+          </button>
           <button data-page="checkout" onclick="navigateTo('checkout')" class="nav-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl text-[14px] font-medium text-textMuted hover:bg-cardHover hover:text-white transition-all border-l-[3px] border-transparent">
             <i data-lucide="credit-card" class="w-5 h-5"></i>
             <span>結帳管理</span>
@@ -323,7 +327,7 @@
         .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
-    const COLLECTIONS = ['staff', 'customers', 'schedules', 'checkouts', 'journal', 'serviceCategories'];
+    const COLLECTIONS = ['staff', 'customers', 'schedules', 'checkouts', 'journal', 'serviceCategories', 'commissionTypes', 'dailyNotes', 'leaveMarks'];
     const DEFAULT_SERVICE_CATEGORIES = [
       { id: 'cat_oil', name: '機油保養', commissionType: 'labor', active: true },
       { id: 'cat_transmission', name: '傳動整理', commissionType: 'labor', active: true },
@@ -335,6 +339,43 @@
       { id: 'cat_sell_bike', name: '售出機車', commissionType: 'parts', active: true },
       { id: 'cat_sell_parts', name: '售出精品', commissionType: 'parts', active: true },
     ];
+
+    const DEFAULT_COMMISSION_TYPES = [
+      { id: 'labor', name: '工資抽成', active: true },
+      { id: 'parts', name: '零件抽成', active: true },
+    ];
+
+    function normalizeCommissionTypes(rawList, tombstones = {}) {
+      const deleted = tombstones.commissionTypes || {};
+      if (rawList === undefined || rawList === null) {
+        return DEFAULT_COMMISSION_TYPES.filter(c => !deleted[c.id]).map(c => ({ ...c }));
+      }
+      return toArray(rawList)
+        .filter(c => c && c.id && c.name)
+        .map(c => ({ ...c, name: String(c.name).trim(), active: c.active !== false }))
+        .filter(c => !(deleted[c.id] && deleted[c.id] >= (c._updatedAt || 0)));
+    }
+
+    function getCommissionTypes(includeInactive = false) {
+      const list = state.data.commissionTypes || [];
+      return includeInactive ? list : list.filter(c => c.active !== false);
+    }
+
+    function commissionTypeName(typeId) {
+      if (!typeId || typeId === 'none') return '不抽成';
+      const found = (state.data.commissionTypes || []).find(c => c.id === typeId);
+      if (found) return found.name;
+      return typeId === 'labor' ? '工資抽成' : typeId === 'parts' ? '零件抽成' : typeId;
+    }
+
+    function staffCommissionRate(staff, typeId) {
+      if (!typeId || typeId === 'none') return 0;
+      const rates = staff.commissionRates || {};
+      if (rates[typeId] !== undefined) return Number(rates[typeId]) || 0;
+      if (typeId === 'labor') return Number(staff.laborCommissionRate) || 0;
+      if (typeId === 'parts') return Number(staff.partsCommissionRate) || 0;
+      return 0;
+    }
 
     function inferCommissionType(name) {
       const found = DEFAULT_SERVICE_CATEGORIES.find(c => c.name === name);
@@ -350,7 +391,7 @@
           ...c,
           id: c.id || `cat_${String(c.name).replace(/\s+/g, '_')}`,
           name: String(c.name).trim(),
-          commissionType: ['labor', 'parts', 'none'].includes(c.commissionType) ? c.commissionType : inferCommissionType(c.name),
+          commissionType: c.commissionType ? String(c.commissionType) : inferCommissionType(c.name),
           active: c.active !== false,
         }))
         .filter(c => !(deleted[c.id] && deleted[c.id] >= (c._updatedAt || 0)));
@@ -427,6 +468,8 @@
         });
       });
       merged.serviceCategories = normalizeServiceCategories(merged.serviceCategories, tombstones);
+      merged.commissionTypes = normalizeCommissionTypes(
+        merged.commissionTypes.length ? merged.commissionTypes : undefined, tombstones);
       if (!merged.staff.some(s => s.id === merged.currentManagerId)) {
         const mgr = merged.staff.find(s => s.isManager) || merged.staff[0];
         merged.currentManagerId = mgr ? mgr.id : 'staff_1';
@@ -474,6 +517,9 @@
         checkouts: [],
         journal: [],
         serviceCategories: DEFAULT_SERVICE_CATEGORIES.map(c => ({ ...c })),
+        commissionTypes: DEFAULT_COMMISSION_TYPES.map(c => ({ ...c })),
+        dailyNotes: [],
+        leaveMarks: [],
         tombstones: normalizeTombstones({})
       };
     }
@@ -483,7 +529,17 @@
       if (!raw || typeof raw !== 'object') return empty;
       const tombstones = normalizeTombstones(raw.tombstones);
       const staffList = toArray(raw.staff).filter(s => s && s.id
-        && !(tombstones.staff[s.id] && tombstones.staff[s.id] >= (s._updatedAt || 0)));
+        && !(tombstones.staff[s.id] && tombstones.staff[s.id] >= (s._updatedAt || 0)))
+        .map(s => ({
+          ...s,
+          commissionRates: {
+            labor: Number(s.laborCommissionRate) || 0,
+            parts: Number(s.partsCommissionRate) || 0,
+            ...(s.commissionRates && typeof s.commissionRates === 'object' ? s.commissionRates : {}),
+          },
+          monthlyDaysOff: Number(s.monthlyDaysOff) || 0,
+          annualLeaveDays: Number(s.annualLeaveDays) || 0,
+        }));
       return cleanValue({
         currentManagerId: raw.currentManagerId || empty.currentManagerId,
         // 只有完全沒有人員資料時才放預設人員；刪到剩少數人不會把預設人員復活
@@ -493,6 +549,9 @@
         checkouts: toArray(raw.checkouts),
         journal: toArray(raw.journal),
         serviceCategories: normalizeServiceCategories(raw.serviceCategories, tombstones),
+        commissionTypes: normalizeCommissionTypes(raw.commissionTypes, tombstones),
+        dailyNotes: toArray(raw.dailyNotes),
+        leaveMarks: toArray(raw.leaveMarks),
         tombstones
       });
     }
@@ -596,6 +655,7 @@
       journalCategoryFilter: 'all',
       payrollMonth: getCurrentMonthStr(),
       reportsMonth: getCurrentMonthStr(),
+      calendarMonth: getCurrentMonthStr(),
       charts: {}
     };
 
@@ -703,6 +763,7 @@
 
     const PAGE_TITLES = {
       schedule: '每日行程安排及預約',
+      calendar: '總月曆（休假／店休）',
       checkout: '結帳管理',
       customers: '客戶資料管理',
       journal: '日記帳',
@@ -736,6 +797,7 @@
       container.classList.add('animate-fade-in');
       switch (state.currentPage) {
         case 'schedule': renderSchedulePage(container); break;
+        case 'calendar': renderCalendarPage(container); break;
         case 'checkout': renderCheckoutPage(container); break;
         case 'customers': renderCustomersPage(container); break;
         case 'journal': renderJournalPage(container); break;
@@ -746,6 +808,27 @@
       }
       lucide.createIcons();
     }
+
+    function getDailyNote(date) {
+      const found = (state.data.dailyNotes || []).find(n => n.date === date);
+      return found ? (found.text || '') : '';
+    }
+
+    window.saveDailyNote = (date, inputId) => {
+      const input = document.getElementById(inputId);
+      if (!input) return;
+      const text = input.value.trim();
+      const existing = (state.data.dailyNotes || []).find(n => n.date === date);
+      if (!text) {
+        state.data.dailyNotes = (state.data.dailyNotes || []).filter(n => n.date !== date);
+      } else if (existing) {
+        existing.text = text;
+      } else {
+        state.data.dailyNotes = [...(state.data.dailyNotes || []), { id: `note_${date}`, date, text }];
+      }
+      saveData(state.data);
+      showToast(text ? '備註已儲存' : '備註已清除');
+    };
 
     // 模組 1：每日行程安排及預約
     function renderSchedulePage(container) {
@@ -775,6 +858,14 @@
             `).join('')}
           </div>
         </div>
+        <div class="bg-card border border-metal rounded-3xl p-4 mb-6">
+          <div class="flex items-center justify-between gap-3 mb-2.5">
+            <div class="text-sm font-semibold text-white inline-flex items-center gap-2"><i data-lucide="notebook-pen" class="w-4 h-4 text-accent"></i>${escapeHtml(state.scheduleDate)} 備註</div>
+            <button onclick="saveDailyNote('${escapeHtml(state.scheduleDate)}', 'daily-note-input')" class="px-3.5 py-1.5 rounded-lg bg-accent hover:bg-accentDark text-white text-xs font-semibold">儲存備註</button>
+          </div>
+          <textarea id="daily-note-input" rows="2" placeholder="今天的備註，例如：廠商來訪、零件到貨、牽車時間..." class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm focus:outline-none focus:border-accent">${escapeHtml(getDailyNote(state.scheduleDate))}</textarea>
+          ${(state.data.leaveMarks || []).filter(m => m.date === state.scheduleDate).length ? `<div class="flex flex-wrap gap-1.5 mt-2.5">${(state.data.leaveMarks || []).filter(m => m.date === state.scheduleDate).map(m => `<span class="px-2.5 py-1 rounded-full text-xs font-medium ${m.type === 'closed' ? 'bg-rose-500/15 text-rose-400 border border-rose-500/30' : 'bg-sky-500/15 text-sky-400 border border-sky-500/30'}">${m.type === 'closed' ? '店休' : `${escapeHtml((state.data.staff.find(x => x.id === m.staffId) || {}).name || '員工')} ${m.type === 'annual' ? '特休' : '排休'}`}</span>`).join('')}</div>` : ''}
+        </div>
         ${items.length === 0 ? `
           <div class="bg-card border border-dashed border-metal rounded-3xl p-12 text-center">
             <div class="w-14 h-14 mx-auto rounded-2xl bg-base border border-metal flex items-center justify-center text-accent mb-3"><i data-lucide="calendar-off" class="w-7 h-7"></i></div>
@@ -796,6 +887,7 @@
                   </div>
                   <h3 class="font-bold text-base text-white">${escapeHtml(sch.customer)}<span class="text-xs font-semibold text-accent ml-1.5">${escapeHtml(sch.plate || '')}</span><span class="text-xs font-normal text-textMuted ml-1">${escapeHtml(sch.bikeModel || '')}</span></h3>
                   <p class="text-sm text-textMuted mt-1">${escapeHtml(sch.item)}</p>
+                  ${sch.notes ? `<p class="text-xs text-amber-400 mt-1">備註：${escapeHtml(sch.notes)}</p>` : ''}
                   <div class="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2.5 text-xs text-textMuted">
                     <span class="inline-flex items-center gap-1"><i data-lucide="wrench" class="w-3.5 h-3.5 text-accent"></i>技師：${getStaffNames(sch.staffIds)}</span>
                     <span class="inline-flex items-center gap-1"><i data-lucide="coins" class="w-3.5 h-3.5 text-accent"></i>預估：<strong class="text-white">${formatMoney(sch.estimatedAmount)}</strong></span>
@@ -860,6 +952,7 @@
             <div><label class="block text-xs font-medium text-textMuted mb-1.5">車款</label><input name="bikeModel" type="text" value="${existing ? escapeHtml(existing.bikeModel || '') : ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           </div>
           <div><label class="block text-xs font-medium text-textMuted mb-1.5">服務項目</label><textarea name="item" rows="2" required class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${existing ? escapeHtml(existing.item) : ''}</textarea></div>
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">備註</label><textarea name="notes" rows="2" placeholder="這筆工單的備註..." class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">${existing ? escapeHtml(existing.notes || '') : ''}</textarea></div>
           <div><label class="block text-xs font-medium text-textMuted mb-1.5">預估金額 (NT$)</label><input name="estimatedAmount" type="number" min="0" value="${existing ? escapeHtml(existing.estimatedAmount) : 0}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           <div><label class="block text-xs font-medium text-textMuted mb-1.5">指派技師</label><div class="flex flex-wrap gap-2">${staffChecks}</div></div>
           <div class="pt-2 flex justify-end gap-2">
@@ -876,7 +969,7 @@
           id: existing ? existing.id : generateId('sch'), date: fd.get('date'), time: fd.get('time'),
           category: fd.get('category'), status: fd.get('status'), customer: fd.get('customer').trim(),
           plate: fd.get('plate').trim().toUpperCase(), bikeModel: fd.get('bikeModel').trim(),
-          item: fd.get('item').trim(), estimatedAmount: Number(fd.get('estimatedAmount')) || 0,
+          item: fd.get('item').trim(), notes: fd.get('notes').trim(), estimatedAmount: Math.max(0, Number(fd.get('estimatedAmount')) || 0),
           staffIds: staffIds.length ? staffIds : [state.data.currentManagerId]
         };
         if (existing) { const idx = state.data.schedules.findIndex(s => s.id === existing.id); if (idx !== -1) state.data.schedules[idx] = payload; }
@@ -894,6 +987,145 @@
       if (!sch) return;
       navigateTo('checkout');
       setTimeout(() => openCheckoutModal(sch), 60);
+    };
+
+    // 模組 1.5：總月曆（休假／特休／店休／備註）
+    function renderCalendarPage(container) {
+      const [y, m] = state.calendarMonth.split('-').map(Number);
+      const first = new Date(y, m - 1, 1);
+      const startOffset = first.getDay();
+      const today = getTodayStr();
+      const statusLabel = { pending: '待處理', in_progress: '施工中', completed: '已完成', cancelled: '已取消' };
+      const cells = [];
+      for (let i = 0; i < 42; i++) {
+        const dt = new Date(y, m - 1, 1 - startOffset + i);
+        const dateStr = formatDate(dt);
+        const inMonth = dt.getMonth() === m - 1;
+        const daySchedules = state.data.schedules.filter(x => x.date === dateStr)
+          .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+        const marks = (state.data.leaveMarks || []).filter(x => x.date === dateStr);
+        const closed = marks.some(x => x.type === 'closed');
+        const note = getDailyNote(dateStr);
+        cells.push(`
+          <div onclick="openDayModal('${dateStr}')" class="min-h-[168px] p-2 border-r border-b border-metal cursor-pointer transition-colors hover:bg-cardHover/50 ${inMonth ? 'bg-card' : 'bg-base opacity-40'} ${closed ? 'bg-rose-500/10' : ''}">
+            <div class="flex items-center justify-between mb-1.5">
+              <span class="text-base font-bold ${dateStr === today ? 'text-accent' : 'text-white'}">${dt.getDate()}${dateStr === today ? '<span class="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-accent text-white align-middle">今天</span>' : ''}</span>
+              ${note ? '<span class="w-2 h-2 rounded-full bg-amber-400 shrink-0" title="有備註"></span>' : ''}
+            </div>
+            <div class="space-y-1.5">
+              ${closed ? '<div class="text-xs px-2 py-1 rounded-lg bg-rose-500/20 text-rose-300 font-semibold">店休</div>' : ''}
+              ${marks.filter(x => x.type !== 'closed').map(x => `<div class="text-xs px-2 py-1 rounded-lg ${x.type === 'annual' ? 'bg-violet-500/15 text-violet-300 border border-violet-500/30' : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'} truncate">${escapeHtml((state.data.staff.find(st => st.id === x.staffId) || {}).name || '員工')} ${x.type === 'annual' ? '特休' : '排休'}</div>`).join('')}
+              ${daySchedules.map(x => `
+                <div class="text-xs px-2 py-1.5 rounded-lg border ${x.status === 'completed' ? 'bg-emerald-500/10 border-emerald-500/40' : x.status === 'cancelled' ? 'bg-zinc-700/30 border-metal opacity-60' : 'bg-orange-500/10 border-orange-500/40'}">
+                  <div class="flex items-center justify-between gap-1"><span class="font-bold text-white">${escapeHtml(x.time || '')}</span><span class="text-[10px] px-1.5 py-0.5 rounded-full ${x.status === 'completed' ? 'bg-emerald-500 text-white' : 'bg-base text-textMuted border border-metal'}">${statusLabel[x.status] || '待處理'}</span></div>
+                  <div class="text-textMain truncate mt-0.5">${escapeHtml(x.customer)}${x.plate ? `・${escapeHtml(x.plate)}` : ''}</div>
+                  <div class="text-textMuted truncate">${escapeHtml(x.category || '')}${x.item ? `・${escapeHtml(x.item)}` : ''}</div>
+                  <div class="text-textMuted truncate">技師：${getStaffNames(x.staffIds)}</div>
+                  ${x.notes ? `<div class="text-amber-400 truncate">備註：${escapeHtml(x.notes)}</div>` : ''}
+                </div>`).join('')}
+              ${note ? `<div class="text-xs px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 break-words">備註：${escapeHtml(note)}</div>` : ''}
+            </div>
+          </div>`);
+      }
+      container.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div><h1 class="text-2xl font-bold text-white">總月曆</h1><p class="text-sm text-textMuted mt-1">左右滑動看整週，格子裡直接顯示排休、店休、工單與備註；點日期可標休假、寫備註、新增工單</p></div>
+          <div class="flex items-center gap-2 bg-card p-1.5 rounded-2xl border border-metal shrink-0">
+            <button onclick="state.calendarMonth=shiftMonth(state.calendarMonth,-1);renderCurrentPage()" class="p-2 rounded-xl hover:bg-base text-textMain"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+            <input type="month" value="${state.calendarMonth}" onchange="state.calendarMonth=this.value;renderCurrentPage()" class="px-2 py-1 bg-transparent text-sm font-semibold text-white focus:outline-none" />
+            <button onclick="state.calendarMonth=shiftMonth(state.calendarMonth,1);renderCurrentPage()" class="p-2 rounded-xl hover:bg-base text-textMain"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+            <button onclick="state.calendarMonth=getCurrentMonthStr();renderCurrentPage()" class="px-3 py-1.5 rounded-xl bg-base border border-metal text-accent text-xs font-medium">本月</button>
+          </div>
+        </div>
+        <div class="overflow-x-auto rounded-3xl border border-metal bg-card">
+          <div class="min-w-[1050px]">
+            <div class="grid grid-cols-7 border-b border-metal bg-surface">${['日', '一', '二', '三', '四', '五', '六'].map((d, i) => `<div class="text-center text-sm font-semibold ${i === 0 || i === 6 ? 'text-rose-400' : 'text-textMuted'} py-2.5 border-r border-metal last:border-r-0">週${d}</div>`).join('')}</div>
+            <div class="grid grid-cols-7">${cells.join('')}</div>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-4 mt-4 text-xs text-textMuted">
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded bg-sky-500/40"></span>排休</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded bg-violet-500/40"></span>特休</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded bg-rose-500/40"></span>店休</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded bg-orange-500/40"></span>工單</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>有備註</span>
+        </div>`;
+    }
+
+    window.openDayModal = (date) => {
+      const marks = (state.data.leaveMarks || []).filter(x => x.date === date);
+      const closed = marks.some(x => x.type === 'closed');
+      const daySchedules = state.data.schedules.filter(x => x.date === date)
+        .sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+      const staffRows = getActiveStaff().map(st => {
+        const mark = marks.find(x => x.staffId === st.id);
+        const offUsed = leaveCount(st.id, 'off', date.slice(0, 7));
+        const annualUsed = leaveCount(st.id, 'annual', date.slice(0, 4));
+        return `
+          <div class="flex items-center justify-between gap-3 p-3 rounded-2xl bg-base border border-metal">
+            <div class="min-w-0">
+              <div class="font-semibold text-white text-sm truncate">${escapeHtml(st.name)}<span class="text-xs text-textMuted ml-1.5">${escapeHtml(st.role || '')}</span></div>
+              <div class="text-[11px] text-textMuted mt-0.5">本月排休 ${offUsed}${st.monthlyDaysOff ? `/${st.monthlyDaysOff}` : ''}・今年特休 ${annualUsed}${st.annualLeaveDays ? `/${st.annualLeaveDays}` : ''}</div>
+            </div>
+            <div class="flex gap-1.5 shrink-0">
+              <button onclick="toggleLeave('${date}', decodeURIComponent('${encodeURIComponent(st.id)}'), 'off')" class="px-3 py-1.5 rounded-lg text-xs font-semibold border ${mark && mark.type === 'off' ? 'bg-sky-500 text-white border-sky-500' : 'bg-card text-textMuted border-metal hover:text-white'}">排休</button>
+              <button onclick="toggleLeave('${date}', decodeURIComponent('${encodeURIComponent(st.id)}'), 'annual')" class="px-3 py-1.5 rounded-lg text-xs font-semibold border ${mark && mark.type === 'annual' ? 'bg-violet-500 text-white border-violet-500' : 'bg-card text-textMuted border-metal hover:text-white'}">特休</button>
+            </div>
+          </div>`;
+      }).join('');
+      const html = `
+        <div class="space-y-5">
+          <div>
+            <div class="text-sm font-semibold text-white mb-2.5">休假標記</div>
+            <div class="space-y-2">${staffRows || '<p class="text-sm text-textMuted">尚無在職人員</p>'}</div>
+            <button onclick="toggleStoreClosed('${date}')" class="mt-2.5 w-full px-3 py-2.5 rounded-xl text-sm font-semibold border ${closed ? 'bg-rose-500 text-white border-rose-500' : 'bg-base text-rose-400 border-metal hover:border-rose-500'}">${closed ? '已標店休（點一下取消）' : '標記店休'}</button>
+          </div>
+          <div>
+            <div class="flex items-center justify-between gap-3 mb-2">
+              <div class="text-sm font-semibold text-white">當日備註</div>
+              <button onclick="saveDailyNote('${date}', 'day-note-input');closeModal();renderCurrentPage()" class="px-3 py-1.5 rounded-lg bg-accent hover:bg-accentDark text-white text-xs font-semibold">儲存備註</button>
+            </div>
+            <textarea id="day-note-input" rows="2" placeholder="這天的備註..." class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm focus:outline-none focus:border-accent">${escapeHtml(getDailyNote(date))}</textarea>
+          </div>
+          <div>
+            <div class="flex items-center justify-between gap-3 mb-2">
+              <div class="text-sm font-semibold text-white">當日工單（${daySchedules.length}）</div>
+              <button onclick="state.scheduleDate='${date}';closeModal();navigateTo('schedule');openScheduleModal()" class="px-3 py-1.5 rounded-lg bg-base border border-metal text-accent text-xs font-semibold">＋新增工單</button>
+            </div>
+            ${daySchedules.length ? `<div class="space-y-2">${daySchedules.map(x => `<div class="p-3 rounded-2xl bg-base border border-metal text-sm"><span class="font-bold text-accent">${escapeHtml(x.time || '')}</span> <span class="text-white font-medium">${escapeHtml(x.customer)}</span> <span class="text-textMuted">${escapeHtml(x.category || '')}・${escapeHtml(x.item || '')}</span>${x.notes ? `<div class="text-xs text-amber-400 mt-1">備註：${escapeHtml(x.notes)}</div>` : ''}</div>`).join('')}</div>`
+              : '<p class="text-sm text-textMuted">這天沒有工單</p>'}
+          </div>
+        </div>`;
+      openModal(`${date} 總覽`, html, 'max-w-xl');
+    };
+
+    window.toggleLeave = (date, staffId, type) => {
+      const staff = state.data.staff.find(x => x.id === staffId);
+      const existing = (state.data.leaveMarks || []).find(x => x.date === date && x.staffId === staffId);
+      if (existing && existing.type === type) {
+        state.data.leaveMarks = state.data.leaveMarks.filter(x => x.id !== existing.id);
+      } else {
+        if (staff) {
+          const quota = type === 'off' ? staff.monthlyDaysOff : staff.annualLeaveDays;
+          const used = leaveCount(staffId, type, type === 'off' ? date.slice(0, 7) : date.slice(0, 4));
+          if (quota && used + 1 > quota
+              && !confirm(`${staff.name} 的${type === 'off' ? '本月排休' : '今年特休'}額度是 ${quota} 天，已標 ${used} 天，再標會超過額度。確定要標嗎？`)) return;
+        }
+        if (existing) existing.type = type;
+        else state.data.leaveMarks = [...(state.data.leaveMarks || []), { id: `leave_${staffId}_${date}`, staffId, date, type }];
+      }
+      saveData(state.data);
+      renderCurrentPage();
+      openDayModal(date);
+    };
+
+    window.toggleStoreClosed = (date) => {
+      const existing = (state.data.leaveMarks || []).find(x => x.date === date && x.type === 'closed');
+      if (existing) state.data.leaveMarks = state.data.leaveMarks.filter(x => x.id !== existing.id);
+      else state.data.leaveMarks = [...(state.data.leaveMarks || []), { id: `closed_${date}`, staffId: null, date, type: 'closed' }];
+      saveData(state.data);
+      renderCurrentPage();
+      openDayModal(date);
     };
 
     // 模組 2：結帳管理
@@ -1346,9 +1578,14 @@
     // 模組 5：業績薪酬
     function calculateStaffPayroll(staff, monthStr) {
       const checkouts = state.data.checkouts.filter(c => String(c.date || '').startsWith(monthStr) && (c.staffIds || []).includes(staff.id));
-      const laborRate = Number(staff.laborCommissionRate) || 0;
-      const partsRate = Number(staff.partsCommissionRate) || 0;
-      let laborSales = 0, partsSales = 0, laborCommissionRaw = 0, partsCommissionRaw = 0;
+      const byType = new Map();
+      const addToType = (typeId, sales, commissionRaw) => {
+        if (!typeId || typeId === 'none') return;
+        const cur = byType.get(typeId) || { typeId, name: commissionTypeName(typeId), rate: staffCommissionRate(staff, typeId), sales: 0, commissionRaw: 0 };
+        cur.sales += sales;
+        cur.commissionRaw += commissionRaw;
+        byType.set(typeId, cur);
+      };
       const details = [];
       checkouts.forEach(c => {
         const shareCount = Math.max(1, (c.staffIds || []).length);
@@ -1356,21 +1593,21 @@
         let commission = 0;
         let rateLabel = '';
         if (c.category || c.commissionType) {
-          // 新規則：每單依類別用一個抽成率乘整單總金額
+          // 每單依類別對應的抽成項目，用該員工該項目的 % 乘整單總金額
           const type = c.commissionType || (findServiceCategory(c.category) || {}).commissionType || inferCommissionType(c.category);
-          const rate = type === 'labor' ? laborRate : type === 'parts' ? partsRate : 0;
+          const rate = staffCommissionRate(staff, type);
           commission = amountShare * rate / 100;
-          rateLabel = type === 'none' ? '不抽成' : `${type === 'labor' ? '工資率' : '零件率'} ${rate}%`;
-          if (type === 'labor') { laborSales += amountShare; laborCommissionRaw += commission; }
-          if (type === 'parts') { partsSales += amountShare; partsCommissionRaw += commission; }
+          rateLabel = type === 'none' ? '不抽成' : `${commissionTypeName(type)} ${rate}%`;
+          addToType(type, amountShare, commission);
         } else {
           // 舊結帳單沒有類別：維持舊的工資／零件拆分算法，不改歷史薪資
           const laborShare = (Number(c.laborAmount) || 0) / shareCount;
           const partsShare = (Number(c.partsAmount) || 0) / shareCount;
-          laborSales += laborShare; partsSales += partsShare;
-          laborCommissionRaw += laborShare * laborRate / 100;
-          partsCommissionRaw += partsShare * partsRate / 100;
-          commission = laborShare * laborRate / 100 + partsShare * partsRate / 100;
+          const laborComm = laborShare * staffCommissionRate(staff, 'labor') / 100;
+          const partsComm = partsShare * staffCommissionRate(staff, 'parts') / 100;
+          addToType('labor', laborShare, laborComm);
+          addToType('parts', partsShare, partsComm);
+          commission = laborComm + partsComm;
           rateLabel = '舊單拆分';
         }
         details.push({
@@ -1378,13 +1615,24 @@
           amountShare, rateLabel, commission: Math.round(commission),
         });
       });
-      const laborCommission = Math.round(laborCommissionRaw);
-      const partsCommission = Math.round(partsCommissionRaw);
-      const totalCommission = laborCommission + partsCommission;
+      const typeOrder = getCommissionTypes(true).map(c => c.id);
+      const byTypeList = [...byType.values()]
+        .sort((a, b) => (typeOrder.indexOf(a.typeId) === -1 ? 99 : typeOrder.indexOf(a.typeId))
+          - (typeOrder.indexOf(b.typeId) === -1 ? 99 : typeOrder.indexOf(b.typeId)))
+        .map(x => ({ ...x, commission: Math.round(x.commissionRaw) }));
+      const totalCommission = byTypeList.reduce((acc, x) => acc + x.commission, 0);
       const baseSalary = Number(staff.baseSalary) || 0;
       const salesTotal = checkouts.reduce((acc, c) => acc
         + (Number(c.amount) || ((Number(c.laborAmount) || 0) + (Number(c.partsAmount) || 0))) / Math.max(1, (c.staffIds || []).length), 0);
-      return { orderCount: checkouts.length, salesTotal, laborSales, partsSales, laborRate, partsRate, laborCommission, partsCommission, totalCommission, baseSalary, totalPay: baseSalary + totalCommission, details };
+      const laborBox = byTypeList.find(x => x.typeId === 'labor') || { sales: 0, commission: 0, rate: staffCommissionRate(staff, 'labor') };
+      const partsBox = byTypeList.find(x => x.typeId === 'parts') || { sales: 0, commission: 0, rate: staffCommissionRate(staff, 'parts') };
+      return {
+        orderCount: checkouts.length, salesTotal, byType: byTypeList,
+        laborSales: laborBox.sales, partsSales: partsBox.sales,
+        laborRate: laborBox.rate, partsRate: partsBox.rate,
+        laborCommission: laborBox.commission, partsCommission: partsBox.commission,
+        totalCommission, baseSalary, totalPay: baseSalary + totalCommission, details,
+      };
     }
 
     function renderPayrollPage(container) {
@@ -1398,8 +1646,7 @@
             </div>
             <div class="grid grid-cols-3 gap-2.5 mb-4">
               <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-textMuted">總業績 (${p.orderCount}單)</div><div class="font-bold text-sm text-white mt-0.5">${formatMoney(p.salesTotal)}</div></div>
-              <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-emerald-400">工資類抽成 (${p.laborRate}%)</div><div class="font-bold text-sm text-emerald-400 mt-0.5">${formatMoney(p.laborCommission)}</div><div class="text-[10px] text-textMuted mt-0.5">業績 ${formatMoney(p.laborSales)}</div></div>
-              <div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-sky-400">零件類抽成 (${p.partsRate}%)</div><div class="font-bold text-sm text-sky-400 mt-0.5">${formatMoney(p.partsCommission)}</div><div class="text-[10px] text-textMuted mt-0.5">業績 ${formatMoney(p.partsSales)}</div></div>
+              ${p.byType.map(x => `<div class="p-3 rounded-2xl bg-base border border-metal"><div class="text-[11px] text-emerald-400">${escapeHtml(x.name)} (${x.rate}%)</div><div class="font-bold text-sm text-emerald-400 mt-0.5">${formatMoney(x.commission)}</div><div class="text-[10px] text-textMuted mt-0.5">業績 ${formatMoney(x.sales)}</div></div>`).join('')}
             </div>
             <div class="space-y-1.5 text-sm border-t border-metal pt-3">
               <div class="flex justify-between"><span class="text-textMuted">基本底薪</span><span class="font-medium text-white">${formatMoney(p.baseSalary)}</span></div>
@@ -1462,6 +1709,11 @@
       });
     }
 
+    function leaveCount(staffId, type, prefix) {
+      return (state.data.leaveMarks || []).filter(m => m.staffId === staffId && m.type === type
+        && String(m.date || '').startsWith(prefix)).length;
+    }
+
     // 模組 7：人員管理
     function renderStaffPage(container) {
       container.innerHTML = `
@@ -1487,11 +1739,11 @@
                   <div class="flex items-center gap-1.5"><i data-lucide="phone" class="w-3.5 h-3.5 text-accent"></i>${escapeHtml(s.phone || '未填寫')}</div>
                   <div class="flex items-center gap-1.5"><i data-lucide="calendar" class="w-3.5 h-3.5 text-accent"></i>到職日：${escapeHtml(s.hireDate || '未填寫')}</div>
                 </div>
-                <div class="grid grid-cols-3 gap-2 mb-4">
+                <div class="grid grid-cols-3 gap-2 mb-3">
                   <div class="p-2.5 rounded-xl bg-base border border-metal text-center"><div class="text-[10px] text-textMuted">底薪</div><div class="font-bold text-xs text-white mt-0.5">${formatMoney(s.baseSalary)}</div></div>
-                  <div class="p-2.5 rounded-xl bg-base border border-metal text-center"><div class="text-[10px] text-emerald-400">工資抽成</div><div class="font-bold text-xs text-emerald-400 mt-0.5">${s.laborCommissionRate}%</div></div>
-                  <div class="p-2.5 rounded-xl bg-base border border-metal text-center"><div class="text-[10px] text-sky-400">零件抽成</div><div class="font-bold text-xs text-sky-400 mt-0.5">${s.partsCommissionRate}%</div></div>
+                  ${getCommissionTypes(false).map(t => `<div class="p-2.5 rounded-xl bg-base border border-metal text-center"><div class="text-[10px] text-emerald-400">${escapeHtml(t.name)}</div><div class="font-bold text-xs text-emerald-400 mt-0.5">${staffCommissionRate(s, t.id)}%</div></div>`).join('')}
                 </div>
+                <div class="text-xs text-textMuted mb-4">本月排休 ${leaveCount(s.id, 'off', getCurrentMonthStr())}${s.monthlyDaysOff ? ` / ${s.monthlyDaysOff}` : ''} 天・今年特休 ${leaveCount(s.id, 'annual', String(new Date().getFullYear()))}${s.annualLeaveDays ? ` / ${s.annualLeaveDays}` : ''} 天</div>
               </div>
               <div class="flex items-center justify-end gap-2 pt-3 border-t border-metal">
                 <button onclick="openStaffModal(decodeURIComponent('${encodeURIComponent(s.id)}'))\" class="px-3.5 py-2 rounded-xl bg-base hover:bg-cardHover border border-metal text-xs font-medium text-white inline-flex items-center gap-1"><i data-lucide="sliders" class="w-3.5 h-3.5 text-accent"></i>編輯 / 抽成</button>
@@ -1518,8 +1770,11 @@
             <div><label class="block text-xs font-medium text-textMuted mb-1.5">在職狀態</label><select name="status" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm"><option value="active" ${!existing || existing.status !== 'inactive' ? 'selected' : ''}>在職</option><option value="inactive" ${existing && existing.status === 'inactive' ? 'selected' : ''}>停用 / 離職</option></select></div>
           </div>
           <div class="grid grid-cols-2 gap-3 p-3.5 rounded-2xl bg-base border border-metal">
-            <div><label class="block text-xs font-medium text-emerald-400 mb-1.5">工資抽成比例 (%)</label><input name="laborCommissionRate" type="number" min="0" max="100" step="0.5" required value="${existing ? existing.laborCommissionRate : 15}" class="w-full px-3 py-2 rounded-xl bg-card border border-metal text-emerald-400 text-sm font-bold" /></div>
-            <div><label class="block text-xs font-medium text-sky-400 mb-1.5">零件/改裝品抽成 (%)</label><input name="partsCommissionRate" type="number" min="0" max="100" step="0.5" required value="${existing ? existing.partsCommissionRate : 5}" class="w-full px-3 py-2 rounded-xl bg-card border border-metal text-sky-400 text-sm font-bold" /></div>
+            ${getCommissionTypes(false).map(t => `<div><label class="block text-xs font-medium text-emerald-400 mb-1.5">${escapeHtml(t.name)} (%)</label><input name="rate_${escapeHtml(t.id)}" type="number" min="0" max="100" step="0.5" value="${existing ? staffCommissionRate(existing, t.id) : 0}" class="w-full px-3 py-2 rounded-xl bg-card border border-metal text-emerald-400 text-sm font-bold" /></div>`).join('') || '<p class="text-xs text-textMuted col-span-2">尚無抽成項目，請先到系統設定新增。</p>'}
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">每月排休天數（0 = 不限）</label><input name="monthlyDaysOff" type="number" min="0" step="0.5" value="${existing ? (existing.monthlyDaysOff || 0) : 8}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+            <div><label class="block text-xs font-medium text-textMuted mb-1.5">每年特休天數（0 = 不限）</label><input name="annualLeaveDays" type="number" min="0" step="0.5" value="${existing ? (existing.annualLeaveDays || 0) : 0}" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           </div>
           <label class="inline-flex items-center gap-2 text-sm text-textMain cursor-pointer"><input name="isManager" type="checkbox" ${existing && existing.isManager ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" />管理者身分（可切換管理身分）</label>
           <div class="pt-2 flex justify-end gap-2"><button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button><button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">${existing ? '儲存設定' : '新增員工'}</button></div>
@@ -1528,16 +1783,27 @@
       document.getElementById('staff-form').onsubmit = (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        const payload = { id: existing ? existing.id : generateId('staff'), name: fd.get('name').trim(), role: fd.get('role'), phone: fd.get('phone').trim(), hireDate: fd.get('hireDate'), baseSalary: Number(fd.get('baseSalary')) || 0, laborCommissionRate: Number(fd.get('laborCommissionRate')) || 0, partsCommissionRate: Number(fd.get('partsCommissionRate')) || 0, status: fd.get('status'), isManager: fd.get('isManager') === 'on' };
+        const commissionRates = { ...(existing && existing.commissionRates ? existing.commissionRates : {}) };
+        getCommissionTypes(false).forEach(t => {
+          commissionRates[t.id] = Math.min(100, Math.max(0, Number(fd.get(`rate_${t.id}`)) || 0));
+        });
+        const payload = {
+          id: existing ? existing.id : generateId('staff'), name: fd.get('name').trim(), role: fd.get('role'),
+          phone: fd.get('phone').trim(), hireDate: fd.get('hireDate'),
+          baseSalary: Math.max(0, Number(fd.get('baseSalary')) || 0),
+          commissionRates,
+          laborCommissionRate: commissionRates.labor || 0,
+          partsCommissionRate: commissionRates.parts || 0,
+          monthlyDaysOff: Math.max(0, Number(fd.get('monthlyDaysOff')) || 0),
+          annualLeaveDays: Math.max(0, Number(fd.get('annualLeaveDays')) || 0),
+          status: fd.get('status'), isManager: fd.get('isManager') === 'on',
+        };
         const activeManagers = state.data.staff.filter(x => x.isManager && x.status !== 'inactive' && (!existing || x.id !== existing.id));
         if (existing && existing.isManager && existing.status !== 'inactive'
             && (!payload.isManager || payload.status === 'inactive') && activeManagers.length === 0) {
           showToast('至少要保留一位在職管理者，不能取消最後一位管理者');
           return;
         }
-        payload.laborCommissionRate = Math.min(100, Math.max(0, payload.laborCommissionRate));
-        payload.partsCommissionRate = Math.min(100, Math.max(0, payload.partsCommissionRate));
-        payload.baseSalary = Math.max(0, payload.baseSalary);
         if (existing) { const idx = state.data.staff.findIndex(s => s.id === existing.id); if (idx !== -1) state.data.staff[idx] = payload; }
         else state.data.staff.push(payload);
         saveData(state.data);
@@ -1561,12 +1827,12 @@
 
     // 模組 8：系統設定（服務類別／備份）
     function renderSettingsPage(container) {
-      const typeLabel = { labor: '工資率', parts: '零件率', none: '不抽成' };
+      const typeLabel = (typeId) => commissionTypeName(typeId);
       const rows = getServiceCategories(true).map(c => `
         <div class="flex items-center justify-between gap-3 p-4 rounded-2xl bg-base border border-metal ${c.active === false ? 'opacity-50' : ''}">
           <div class="min-w-0">
             <div class="font-semibold text-white truncate">${escapeHtml(c.name)}${c.active === false ? '<span class="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">已停用</span>' : ''}</div>
-            <div class="text-xs text-textMuted mt-0.5">抽成歸類：${typeLabel[c.commissionType] || '工資率'}</div>
+            <div class="text-xs text-textMuted mt-0.5">抽成歸類：${escapeHtml(typeLabel(c.commissionType))}</div>
           </div>
           <div class="flex items-center gap-2 shrink-0">
             <button onclick="openCategoryModal('${escapeHtml(c.id)}')" class="px-3 py-2 rounded-xl bg-card hover:bg-cardHover border border-metal text-xs font-medium text-white">編輯</button>
@@ -1582,6 +1848,22 @@
           <h3 class="font-bold text-base text-white mb-4">服務類別與抽成歸類</h3>
           <div class="space-y-2.5">${rows}</div>
           <p class="text-xs text-textMuted mt-4 leading-relaxed">抽成算法：整單總金額 × 該類別對應的抽成率。例如售出精品 $8,000、零件率 10%，抽成 $800。改名會同步更新既有工單與結帳紀錄的類別名稱；改歸類只影響之後的新結帳，舊結帳保留當時的歸類。</p>
+        </div>
+        <div class="bg-card border border-metal rounded-3xl p-5 mb-6">
+          <div class="flex items-center justify-between gap-3 mb-4">
+            <h3 class="font-bold text-base text-white">抽成項目</h3>
+            <button onclick="openCommissionTypeModal()" class="px-4 py-2 rounded-xl bg-accent hover:bg-accentDark text-white text-xs font-semibold inline-flex items-center gap-1.5"><i data-lucide="plus" class="w-3.5 h-3.5"></i>新增抽成項目</button>
+          </div>
+          <div class="space-y-2.5">${getCommissionTypes(true).map(c => `
+            <div class="flex items-center justify-between gap-3 p-4 rounded-2xl bg-base border border-metal ${c.active === false ? 'opacity-50' : ''}">
+              <div class="min-w-0"><div class="font-semibold text-white truncate">${escapeHtml(c.name)}${c.active === false ? '<span class="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">已停用</span>' : ''}</div>
+              <div class="text-xs text-textMuted mt-0.5">${getActiveStaff().map(st => `${escapeHtml(st.name)} ${staffCommissionRate(st, c.id)}%`).join('・') || '尚無在職人員'}</div></div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button onclick="openCommissionTypeModal(decodeURIComponent('${encodeURIComponent(c.id)}'))" class="px-3 py-2 rounded-xl bg-card hover:bg-cardHover border border-metal text-xs font-medium text-white">編輯</button>
+                <button onclick="deleteCommissionType(decodeURIComponent('${encodeURIComponent(c.id)}'))" class="p-2 rounded-xl bg-card hover:bg-rose-500/15 border border-metal text-textMuted hover:text-rose-400"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+              </div>
+            </div>`).join('') || '<p class="text-sm text-textMuted">尚無抽成項目，請先新增。</p>'}</div>
+          <p class="text-xs text-textMuted mt-4 leading-relaxed">例如新增「售車抽成」，再把服務類別「售出機車」的抽成歸類改成售車抽成，員工在人員管理設定自己的售車抽成 %，薪資就會分開計算。</p>
         </div>
         <div class="bg-card border border-metal rounded-3xl p-5">
           <h3 class="font-bold text-base text-white mb-2">資料備份</h3>
@@ -1602,8 +1884,7 @@
         <form id="category-form" class="space-y-4">
           <div><label class="block text-xs font-medium text-textMuted mb-1.5">類別名稱</label><input name="name" type="text" required value="${existing ? escapeHtml(existing.name) : ''}" placeholder="例如：售出機車" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
           <div><label class="block text-xs font-medium text-textMuted mb-1.5">抽成歸類</label><select name="commissionType" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm">
-            <option value="labor" ${existing && existing.commissionType === 'labor' ? 'selected' : ''}>用工資抽成率</option>
-            <option value="parts" ${existing && existing.commissionType === 'parts' ? 'selected' : ''}>用零件抽成率</option>
+            ${getCommissionTypes(false).map(t => `<option value="${escapeHtml(t.id)}" ${existing && existing.commissionType === t.id ? 'selected' : ''}>用${escapeHtml(t.name)}</option>`).join('')}
             <option value="none" ${existing && existing.commissionType === 'none' ? 'selected' : ''}>不抽成</option>
           </select></div>
           <label class="inline-flex items-center gap-2 text-sm text-textMain cursor-pointer"><input name="active" type="checkbox" ${!existing || existing.active !== false ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" />啟用（停用後新增工單選不到，舊紀錄不受影響）</label>
@@ -1652,6 +1933,63 @@
       saveData(state.data);
       renderCurrentPage();
       showToast('已刪除服務類別');
+    };
+
+    window.openCommissionTypeModal = (editId = null) => {
+      const existing = editId ? state.data.commissionTypes.find(c => c.id === editId) : null;
+      const html = `
+        <form id="commission-type-form" class="space-y-4">
+          <div><label class="block text-xs font-medium text-textMuted mb-1.5">抽成項目名稱</label><input name="name" type="text" required value="${existing ? escapeHtml(existing.name) : ''}" placeholder="例如：售車抽成" class="w-full px-3.5 py-2.5 rounded-xl bg-base border border-metal text-white text-sm" /></div>
+          <div class="p-3.5 rounded-2xl bg-base border border-metal">
+            <div class="text-xs font-semibold text-textMuted mb-2.5">每位員工這個項目的抽成 %（每個人可以不一樣）</div>
+            <div class="grid grid-cols-2 gap-3">
+              ${getActiveStaff().map(st => `<div><label class="block text-xs font-medium text-textMain mb-1.5">${escapeHtml(st.name)} (%)</label><input name="rate_staff_${escapeHtml(st.id)}" type="number" min="0" max="100" step="0.5" value="${existing ? staffCommissionRate(st, existing.id) : 0}" class="w-full px-3 py-2 rounded-xl bg-card border border-metal text-emerald-400 text-sm font-bold" /></div>`).join('') || '<p class="text-xs text-textMuted col-span-2">尚無在職人員</p>'}
+            </div>
+          </div>
+          <label class="inline-flex items-center gap-2 text-sm text-textMain cursor-pointer"><input name="active" type="checkbox" ${!existing || existing.active !== false ? 'checked' : ''} class="accent-[#f97316] w-4 h-4" />啟用（停用後類別與人員設定選不到，舊結帳不受影響）</label>
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-metal text-sm text-textMuted hover:bg-base">取消</button>
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-accent hover:bg-accentDark text-white text-sm font-semibold">${existing ? '儲存設定' : '新增抽成項目'}</button>
+          </div>
+        </form>`;
+      openModal(existing ? '編輯抽成項目' : '新增抽成項目', html);
+      document.getElementById('commission-type-form').onsubmit = (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const name = fd.get('name').trim();
+        if (!name) return;
+        if (state.data.commissionTypes.some(c => c.name === name && (!existing || c.id !== existing.id))) {
+          showToast('已經有同名的抽成項目了'); return;
+        }
+        const payload = { id: existing ? existing.id : generateId('comm'), name, active: fd.get('active') === 'on' };
+        if (existing) {
+          const idx = state.data.commissionTypes.findIndex(c => c.id === existing.id);
+          if (idx !== -1) state.data.commissionTypes[idx] = payload;
+        } else state.data.commissionTypes.push(payload);
+        getActiveStaff().forEach(st => {
+          const rate = Math.min(100, Math.max(0, Number(fd.get(`rate_staff_${st.id}`)) || 0));
+          st.commissionRates = { ...(st.commissionRates || {}), [payload.id]: rate };
+          if (payload.id === 'labor') st.laborCommissionRate = rate;
+          if (payload.id === 'parts') st.partsCommissionRate = rate;
+        });
+        saveData(state.data);
+        closeModal();
+        renderCurrentPage();
+        showToast(existing ? '已更新抽成項目' : `已新增抽成項目：${name}，記得到人員管理設定每位員工的 %`);
+      };
+    };
+
+    window.deleteCommissionType = (id) => {
+      const target = state.data.commissionTypes.find(c => c.id === id);
+      if (!target) return;
+      const usedBy = state.data.serviceCategories.filter(c => c.commissionType === id);
+      const warn = usedBy.length ? `目前有 ${usedBy.length} 個服務類別用這個抽成項目，刪除後那些類別會改成不抽成。` : '';
+      if (!confirm(`確定刪除抽成項目「${target.name}」嗎？${warn}舊結帳紀錄保留當時歸類。`)) return;
+      state.data.commissionTypes = state.data.commissionTypes.filter(c => c.id !== id);
+      state.data.serviceCategories.forEach(c => { if (c.commissionType === id) c.commissionType = 'none'; });
+      saveData(state.data);
+      renderCurrentPage();
+      showToast('已刪除抽成項目');
     };
 
     window.exportBackup = () => {
